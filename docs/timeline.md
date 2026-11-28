@@ -250,3 +250,25 @@ through as literals. Tested in Git Bash - curl receives exactly two arguments.
   without pillow-heif. Full suite: 191 passed.
 - Docs: PRD acceptance criteria for both phases ticked, ARCHITECTURE's release
   and sidecar sections updated, README's install/build/CI instructions amended.
+
+## 2026-11-25 (Settings screen — issue #34, primary steps)
+
+- Added `SettingsButton.js` beside `UpdateBell` and `ThemeToggle` in
+  `AppHeader`. The gear rotates a quarter turn while settings is open, with a
+  reduced-motion branch; `aria-expanded` tracks the state and the button keeps
+  the existing ghost-button/icon-only pattern.
+- Added `SettingsPanel.js`, an in-app overlay (`role="dialog"`, focus moved to
+  the close button, Escape to dismiss) holding the output-folder picker and a
+  quiet "more settings will appear here" note. Path selection now reports a
+  visible error in the panel instead of only a console warning.
+- Removed the path bar and its `pick-output-dir` event from `AppFooter`; the
+  footer keeps Convert all, Open output folder and Clear completed. `main.js`
+  owns `settingsOpen`/`outputDirError` and reuses the existing
+  `rememberOutputDir`/`forgetOutputDir` helpers for both entry points.
+- Rebuilt the committed `app.css` from `input.css` (pinned Tailwind 3.4.19) so
+  the overlay and rotation ship offline. Added `scripts/ui/check-settings.js`
+  for the gear, rotation, folder relocation and Escape behaviour.
+- Gates: `check-frontend.js`, pytest (192 passed) and all five headless UI
+  checks pass, including the pre-existing layout/donut/picker checks.
+- Issue #35 (durable path persistence) is deliberately untouched here — the
+  current localStorage write stays as-is until that separate issue is built.

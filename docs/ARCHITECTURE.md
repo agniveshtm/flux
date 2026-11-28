@@ -357,6 +357,7 @@ flux/
 │       ├── check-donut.js        # slice pick, image/video/audio ring cycle, keyboard activation
 │       ├── check-picker.js       # row picker's popover: open, pick, Escape, focus
 │       ├── check-app.js          # the shipped frontend mounts clean, over file://
+│       ├── check-settings.js     # gear opens/rotates, folder moved out of the footer, Escape closes
 │       └── measure.js            # prints the rendered geometry
 ├── tests/                        # pytest suite (version + updater + format matrix + video)
 ├── vendor/                       # ffmpeg sidecar (exe gitignored; README pins URL/version/SHA-256)
@@ -474,11 +475,12 @@ runs on a server, or from a checkout where the `../src/` paths resolve.
 
 - **Window**: ~900×600, resizable, min-width 640px
 - **Structure**: Single column, top-to-bottom flow
-  1. **Header** (56px): "Flux" wordmark (accent color, semibold) left; ThemeToggle + Settings icon right
+  1. **Header** (56px): "Flux" wordmark (accent color, semibold) left; SettingsButton gear, UpdateBell and ThemeToggle right. The gear rotates a quarter turn while settings is open
   2. **DropZone** (flex-1, min 200px): Dashed border, centered content, crimson tint on drag-over, primary "Select files" button
   3. **FileList** (flex-1, scrollable): Table-like rows, each with filename, size, FormatSelect, status badge, ProgressBar, remove button
   4. **ConversionOptions** (auto height, conditional): Quality slider for lossy targets, GIF dithering toggle — renders nothing when no pending row targets a format that uses them
-  5. **Footer** (72px): "Convert all" (primary), "Open output folder" (ghost), output folder selector, "Clear completed"
+  5. **Footer** (72px): "Convert all" (primary), "Open output folder" (ghost), "Clear completed". The output folder picker moved to Settings
+  6. **Settings** (overlay, on demand): output folder picker plus a container for future options; Escape and the close button dismiss it
 
 ### State Coverage
 
@@ -489,6 +491,7 @@ runs on a server, or from a checkout where the `../src/` paths resolve.
 | FileRow | — | ✓ Spinner in status | ✓ Crimson badge + message | ✓ Green badge + path |
 | ProgressBar | — | ✓ Animated | ✓ Crimson (error) | ✓ Green (complete) |
 | Footer | — | ✓ "Converting..." | ✓ Disabled primary | ✓ "Converted" |
+| SettingsPanel | ✓ "No output folder selected" | — | ✓ Picker error message | ✓ Chosen folder path |
 
 ### Transitions & Motion
 

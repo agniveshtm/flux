@@ -20,6 +20,8 @@ const components = {
   ProgressBar: window.Flux.ProgressBar,
   ThemeToggle: window.Flux.ThemeToggle,
   UpdateBell: window.Flux.UpdateBell,
+  SettingsButton: window.Flux.SettingsButton,
+  SettingsPanel: window.Flux.SettingsPanel,
   AppFooter: window.Flux.AppFooter,
 };
 
@@ -177,6 +179,11 @@ const App = {
       return Array.isArray(mapped) ? mapped : targetsForInput(key);
     };
     const outputDir = ref('');
+    // The folder picker lives in Settings now. Its last failure is shown
+    // there instead of only in the console, so an empty selection has a
+    // visible next step.
+    const outputDirError = ref('');
+    const settingsOpen = ref(false);
     const isDragOver = ref(false);
     const isConverting = ref(false);
     const activeJobs = ref(new Map());
@@ -618,15 +625,26 @@ const App = {
 
     function forgetOutputDir() {
       outputDir.value = '';
+      outputDirError.value = '';
       localStorage.removeItem('flux-output-dir');
     }
 
-    // Shared by both places a directory can be chosen (the footer button and
-    // the automatic prompt on Convert) so the value is stored in one shape.
+    function toggleSettings() {
+      settingsOpen.value = !settingsOpen.value;
+      if (settingsOpen.value) outputDirError.value = '';
+    }
+
+    function handleClearOutputDir() {
+      forgetOutputDir();
+    }
+
+    // Shared by both places a directory can be chosen (Settings and the
+    // automatic prompt on Convert) so the value is stored in one shape.
     function rememberOutputDir(path) {
       const dir = normalizeDirPath(path);
       if (!dir) return false;
       outputDir.value = dir;
+      outputDirError.value = '';
       localStorage.setItem('flux-output-dir', dir);
       return true;
     }
@@ -886,6 +904,7 @@ const App = {
     async function handlePickOutputDir() {
       const result = await pickOutputDir();
       if (!rememberOutputDir(result && result.path)) {
+        outputDirError.value = 'No folder selected. Choose a folder to save converted files.';
         console.warn('Output folder selection returned no usable directory.');
       }
     }
@@ -957,6 +976,10 @@ const App = {
       formatKinds,
       formatRings,
       outputDir,
+      outputDirError,
+      settingsOpen,
+      toggleSettings,
+      handleClearOutputDir,
       isDragOver,
       isConverting,
       showDitherOption,
@@ -1016,6 +1039,8 @@ const App = {
         :update-error="updateError"
         :update-check-error="updateCheckError"
         :is-native="isNative"
+        :settings-open="settingsOpen"
+        @open-settings="toggleSettings"
         @toggle-theme="toggleTheme"
         @update-check="handleUpdateCheck"
         @update-download="handleUpdateDownload"
@@ -1072,9 +1097,16 @@ const App = {
         :output-dir="outputDir"
         :has-completed="hasCompleted"
         @convert-all="handleConvertAll"
-        @pick-output-dir="handlePickOutputDir"
         @open-output-dir="handleOpenOutputDir"
         @clear-completed="handleClearCompleted"
+      />
+      <SettingsPanel
+        v-if="settingsOpen"
+        :output-dir="outputDir"
+        :error="outputDirError"
+        @close="toggleSettings"
+        @pick-output-dir="handlePickOutputDir"
+        @clear-output-dir="handleClearOutputDir"
       />
     </div>
   `,

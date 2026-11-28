@@ -16,7 +16,8 @@
 - 🌈 **Colour profiles kept** — AVIF output carries the source's ICC/XMP instead of being silently reinterpreted as sRGB.
 - 👁️ **Previews** — every row shows a thumbnail; click it for a fullscreen preview modal with an alpha checkerboard backdrop.
 - 📊 **Live progress** — per-row progress bars stream from Python as `flux-progress` events, so conversions never freeze the UI.
-- 📁 **Sticky output folder** — pick an output folder once (it is remembered) and jump to it with **Open output folder**.
+- ⚙️ **Settings screen** — a gear in the header opens a settings screen; the gear turns a quarter turn while it is open. More options will live here.
+- 📁 **Output folder in Settings** — choose where converted files go from the settings screen, then jump there with **Open output folder**.
 - 🌗 **Light / dark theme** — follows the OS until you choose a side, then remembers your choice.
 - 🔔 **In-app updates** — a bell in the header shows a yellow badge when a newer GitHub release exists; download it with live progress and speed, then restart straight into the new version.
 - 🔒 **Offline-first** — Vue, Tailwind and the Inter font are vendored/committed; there is no CDN and no runtime network call except the update check.
@@ -61,7 +62,7 @@ flux/
 │       └── frontend/             # Vue 3 + Tailwind (vendored, no bundler)
 │           ├── index.html
 │           ├── main.js           # App state and wiring
-│           ├── components/       # AppHeader, UpdateBell, DropZone, FileList, FileRow, ConversionOptions, ...
+│           ├── components/       # AppHeader, SettingsButton/SettingsPanel, UpdateBell, DropZone, FileList, FileRow, ...
 │           ├── composables/      # useFlux (bridge calls), useTheme
 │           ├── assets/           # input.css (source) + app.css (compiled, committed)
 │           └── vendor/           # vue.global.prod.js

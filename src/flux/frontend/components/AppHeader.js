@@ -1,11 +1,12 @@
 /**
  * Flux App Header Component
- * Wordmark on left, theme toggle on right
+ * Wordmark on left, settings, update bell and theme toggle on right
  */
 window.Flux = window.Flux || {};
 window.Flux.AppHeader = {
   name: 'AppHeader',
   components: {
+    SettingsButton: window.Flux.SettingsButton,
     ThemeToggle: window.Flux.ThemeToggle,
     UpdateBell: window.Flux.UpdateBell,
   },
@@ -23,8 +24,10 @@ window.Flux.AppHeader = {
     updateError: { type: String, default: '' },
     updateCheckError: { type: String, default: '' },
     isNative: { type: Boolean, default: false },
+    settingsOpen: { type: Boolean, default: false },
   },
   emits: [
+    'open-settings',
     'toggle-theme',
     'update-check',
     'update-download',
@@ -38,6 +41,10 @@ window.Flux.AppHeader = {
         <span class="text-xl font-semibold text-accent select-none" aria-label="Flux">Flux</span>
       </div>
       <div class="flex items-center gap-2">
+        <SettingsButton
+          :open="settingsOpen"
+          @toggle="$emit('open-settings')"
+        />
         <UpdateBell
           :update="update"
           :badge="updateBadge"
