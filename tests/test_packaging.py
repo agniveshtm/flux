@@ -114,17 +114,36 @@ def test_installer_ships_ffmpeg_beside_flux() -> None:
     locate_ffmpeg() looks for ffmpeg.exe beside sys.executable, which in an
     installed copy is {app}\\flux.exe. A different DestDir (or no sidecar row
     at all) leaves installed builds image-only while every test still passes.
+
+    The app itself ships as an onedir bundle, so its [Files] row is a wildcard
+    over dist\\flux - the row has to recurse or the payload never lands.
     """
     defines = _iss_defines()
     assert defines.get("MyFfmpegExeName") == "ffmpeg.exe"
     entries = _iss_file_entries()
-    exe = [e for e in entries if e["Source"].endswith(defines["MyAppExeName"])]
+    app = [e for e in entries if e["Source"].endswith("dist\\flux\\*")]
     sidecar = [e for e in entries if e["Source"].endswith(defines["MyFfmpegExeName"])]
 
-    assert len(exe) == 1, f"expected one flux.exe row, got {exe}"
+    assert len(app) == 1, f"expected one onedir app row, got {app}"
     assert len(sidecar) == 1, f"expected one ffmpeg.exe row, got {sidecar}"
-    assert sidecar[0]["DestDir"] == exe[0]["DestDir"] == "{app}"
+    assert "recursesubdirs" in app[0].get("Flags", ""), (
+        "the onedir payload is a subdirectory; without recursesubdirs the "
+        "installed copy cannot import its own modules"
+    )
+    assert sidecar[0]["DestDir"] == app[0]["DestDir"] == "{app}"
     assert "ignoreversion" in sidecar[0].get("Flags", "")
+
+
+def test_installer_shows_the_project_licence() -> None:
+    """The setup must not install code without naming a licence.
+
+    Flux is MIT and the bundled ffmpeg is GPLv3 (its text ships beside the
+    binary). Without LicenseFile the wizard had no licence page at all.
+    """
+    source = ISS.read_text(encoding="utf-8")
+    assert re.search(r"^LicenseFile=", source, re.MULTILINE), (
+        "installer/flux.iss has no LicenseFile row"
+    )
 
 
 def test_installer_ships_the_sidecar_licence() -> None:
@@ -273,3 +292,27 @@ def test_spec_collects_pillow_heif_binaries() -> None:
     for src, dest in binaries:
         assert Path(src).is_file(), f"collected binary does not exist: {src}"
         assert dest, f"collected binary has no destination: {src}"
+
+
+def test_spec_builds_onedir_not_onefile() -> None:
+    """Startup must not unpack the payload on every launch.
+
+    A one-file build extracts its whole archive to a temp directory each time
+    the app opens; onedir unpacks once at build time and runs from dist/flux.
+    The spec is the only place that decides which, so it is pinned here.
+    """
+    source = SPEC.read_text(encoding="utf-8")
+    assert "COLLECT(" in source, "flux.spec lost its onedir COLLECT step"
+    assert "exclude_binaries=True" in source, (
+        "EXE still embeds the binaries, so the build is back to one-file"
+    )
+
+
+def test_release_workflow_ships_the_onedir_build_as_a_zip() -> None:
+    """flux.exe alone cannot run from an onedir build; the download is a zip."""
+    text = RELEASE_WORKFLOW.read_text(encoding="utf-8")
+    assert "dist\\flux\\flux.exe" in text, (
+        "the smoke test still points at the one-file dist\\flux.exe"
+    )
+    assert "Compress-Archive" in text, "the portable onedir folder is never zipped"
+    assert "dist/flux-windows-x64.zip" in text, "the portable archive is not published"

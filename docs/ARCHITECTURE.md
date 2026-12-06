@@ -100,7 +100,9 @@ which no filesystem call accepts and which made every conversion fail with
 `The output directory does not exist`. The frontend applies the same
 normalization (`normalizeDirPath`) to what the picker returns and to the value
 it reads back from `localStorage`, so a directory persisted in the unusable
-shape by an earlier build is migrated instead of re-used.
+shape by an earlier build is migrated instead of re-used. That value only
+survives between launches because WebView2 is started non-private (see
+Packaging); the default private profile discarded it on every exit.
 
 ### Dropped files
 
@@ -129,12 +131,13 @@ then shows the quiet "could not check" with a retry rather than a stale update
 offer.
 
 Every release (built by `.github/workflows/release.yml` on each `v*` tag)
-carries four Windows files: the portable `flux.exe`, the Inno Setup installer
-`flux-setup-<ver>.exe`, that installer's `flux-setup-<ver>.exe.sha256`, and an
-optional `ffmpeg.exe` companion to copy next to the portable exe. The setup
-bundles both `flux.exe` and the sidecar into `{app}`; `release.yml` stages
-`dist\ffmpeg.exe` before ISCC and fails the build if the setup reaches the
-100 MB cap. The updater downloads the **installer** -
+carries the portable `flux-windows-x64.zip` (the onedir bundle), the Inno
+Setup installer `flux-setup-<ver>.exe`, that installer's
+`flux-setup-<ver>.exe.sha256`, and an optional `ffmpeg.exe` companion plus its
+`LICENSE-ffmpeg.txt` to copy next to the unzipped `flux.exe`. The setup
+bundles the whole `dist/flux/` tree and the sidecar into `{app}`; `release.yml`
+stages `dist\ffmpeg.exe` before ISCC and fails the build if the setup reaches
+the 100 MB cap. The updater downloads the **installer** -
 `pick_setup_asset` refuses to fall back to the portable exe - into the OS
 temp dir (`flux-update/`), streamed in chunks to a `.part` file that is
 renamed only when complete. Everything the payload supplies is validated before
@@ -294,21 +297,33 @@ The app's runtime dependencies are deliberately minimal (Architecture decision 3
 | `pywebview` | Desktop shell | Platform backend resolved at runtime |
 
 `pyinstaller` is **build tooling only** (in the `dev` dependency group) — it
-produces the frozen exe and is never imported by the running app.
+produces the frozen bundle and is never imported by the running app.
+`flux.spec` builds **onedir** (`dist/flux/flux.exe` + `_internal/`): the payload
+is unpacked once at build/install time instead of into a temp directory on every
+launch, which is the layout that made startup slow and AV scanners suspicious.
+`sys._MEIPASS` points at `dist/flux/_internal`, so `_bundled_path()` resolves
+`flux/frontend` and `flux/assets` exactly as it did in the one-file build.
+
+**Persistent web state**: `webview.start(private_mode=False, storage_path=…)`
+keeps WebView2's profile under `%LOCALAPPDATA%\Flux\webview` (XDG data dir off
+Windows). Without it WebView2 runs private by default, hands the page a fresh
+temporary profile each launch, and every `localStorage` value — the chosen
+output folder, the theme, the acknowledged release — is wiped on exit.
 
 **Sidecar (not a Python dependency)**: `vendor/ffmpeg.exe` — gyan.dev
 essentials 9.0.2, GPLv3, ~105 MB, with `libx264`, `libvpx-vp9`, `libopus`,
-`libmp3lame` and `pcm_s16le` (DECISIONS 2026-10-24 and 2026-11-01).
+`libmp3lame` and `pcm_s16le` (DECISIONS 2026-10-24, 2026-11-01).
 `locate_ffmpeg()` resolves it beside the frozen executable first (the Inno
 Setup deployment path), then `vendor/` in a source checkout, then PATH as a
 dev convenience. The installer copies the binary into `{app}` alongside
 `flux.exe` (and ships `LICENSE-ffmpeg.txt` with it); release.yml stages it from
 `vendor/` into `dist/` before ISCC, and the PR installer check writes a small
 placeholder so the same `[Files]` rows compile on every pull request. The
-portable exe has no such sibling, which is why the release also offers the
+portable zip has no such sibling, which is why the release also offers the
 optional companion asset. The binary is never linked: invocation is argv +
 pipes, which keeps the GPL with the binary. `vendor/*.exe` is gitignored;
-`vendor/README.md` carries the source URL, version and SHA-256.
+`vendor/README.md` carries the source URL, version, SHA-256 and the
+corresponding-source offer the README repeats for users.
 
 ## Folder Structure
 
@@ -326,7 +341,7 @@ flux/
 │       ├── release.yml           # tag-driven release pipeline
 │       └── pages.yml             # deploys docs/index.html to GitHub Pages
 ├── installer/
-│   └── flux.iss                  # Inno Setup script (dist/flux.exe + dist/ffmpeg.exe → setup)
+│   └── flux.iss                  # Inno Setup script (dist/flux/ + dist/ffmpeg.exe → setup)
 ├── src/
 │   └── flux/
 │       ├── __init__.py           # __version__ (runtime version source)
@@ -361,7 +376,7 @@ flux/
 │       └── measure.js            # prints the rendered geometry
 ├── tests/                        # pytest suite (version + updater + format matrix + video)
 ├── vendor/                       # ffmpeg sidecar (exe gitignored; README pins URL/version/SHA-256)
-├── flux.spec                     # PyInstaller spec (dist/flux.exe)
+├── flux.spec                     # PyInstaller spec (onedir → dist/flux/)
 ├── pyproject.toml
 ├── uv.lock
 ├── .python-version

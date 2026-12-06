@@ -24,12 +24,27 @@ enough to re-download and re-verify it.
 ## Licence
 
 This binary is GPLv3 (gyan.dev essentials builds enable libx264, which is
-GPL). `LICENSE-ffmpeg.txt` is the licence text shipped with the build.
+GPL). `LICENSE-ffmpeg.txt` is the licence text shipped with the build, and the
+installer copies it to `{app}` beside the binary.
 
 Flux invokes it as a separate process over argv and pipes - never linked -
 so the GPL reaches the binary and nothing else (research/
 phase2-video-mobile/REPORT.md §1.2.1). Do not link ffmpeg into the Python
 process.
+
+### Corresponding source
+
+Distributing the GPL binary obliges Flux to offer its corresponding source.
+That written offer lives in the README's **Licensing** section and points at:
+
+- <https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz> - the upstream release the
+  binary is built from (checked reachable, 12,040,788 bytes; a `.asc`
+  signature sits beside it); and
+- <https://www.gyan.dev/ffmpeg/builds/> - the build configuration used for the
+  Windows binary.
+
+If the vendored binary is ever replaced, update the version in that URL (and
+in the README offer) in the same change.
 
 ## Updating
 

@@ -33,6 +33,10 @@ AppPublisherURL={#MyAppURL}
 AppSupportURL={#MyAppURL}/issues
 DefaultDirName={autopf}\Flux
 DisableProgramGroupPage=yes
+; Flux is MIT; the bundled ffmpeg sidecar is GPLv3 and its own licence text is
+; installed beside the binary (MyFfmpegLicense). Showing the project licence
+; here means the setup names both instead of installing unlicensed code.
+LicenseFile=..\LICENSE
 ; The build is PyInstaller on x64 Python, so the artifact is x64 only. Without
 ; these two the setup happily installs on 32-bit Windows and then fails to
 ; launch; with them the user gets Setup's own "not a valid Win32 application"
@@ -60,7 +64,10 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
-Source: "..\dist\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
+; onedir build: flux.exe plus its _internal payload. recursesubdirs is what
+; carries the payload; without it the installed copy would launch and fail on
+; its first import.
+Source: "..\dist\flux\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 ; In a frozen build locate_ffmpeg() looks for ffmpeg.exe beside sys.executable,
 ; so the sidecar has to land in the same {app} folder as flux.exe. Without this
 ; row an installed copy silently runs image-only even though the release

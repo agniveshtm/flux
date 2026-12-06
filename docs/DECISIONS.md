@@ -257,3 +257,36 @@
   because `pick_setup_asset` only matches names containing "setup"/"installer".
   Adding a future `Source` row to the `.iss` means adding a placeholder in
   `test.yml` too, or the PR installer check will fail at compile time.
+
+## 2026-11-28 — Licence posture for the GPL sidecar
+
+- **Decision:** Ship the GPLv3 gyan.dev build and answer the obligations the
+  research report's Phase 2.0 asked for: the GPL choice and the no-linking
+  argument are recorded in 2026-10-24 and 2026-11-23; a **written offer of
+  corresponding source** now lives in the README's Licensing section (FFmpeg
+  9.0.2 upstream tarball plus the gyan.dev build configuration, valid three
+  years) and is mirrored in `vendor/README.md`; the installer shows the MIT
+  project licence via `LicenseFile`, while `LICENSE-ffmpeg.txt` is installed
+  beside the binary; and the project keeps no EULA, so nothing imposes a
+  reverse-engineering prohibition that would conflict with the GPL's
+  aggregate-distribution condition.
+- **Alternatives:** (a) ship the LGPL build and lose libx264, which the
+  Phase 2.1 product decision requires; (b) attach the ~12 MB source tarball to
+  every release instead of offering it by reference; (c) keep the Cisco
+  OpenH264 binary licence, which does not cover a redistributed bundle; (d)
+  add a EULA with a reverse-engineering clause (forbidden by the same
+  aggregate condition).
+- **Why:** GPLv3 §6 requires the corresponding source to be offered when the
+  binary is distributed. A written offer pointing at the exact upstream release
+  and the builder's configuration satisfies that without bloating every release
+  by 12 MB, and both URLs were checked reachable. The patent question stays a
+  product risk rather than a licence one: choosing libx264 converts it from
+  Cisco's binary licence (which excludes this distribution shape) into a
+  copyleft question Flux can answer. That exposure is accepted, documented in
+  the README, and is **not legal advice** - counsel should review it before any
+  commercial distribution.
+- **Consequence:** replacing the vendored binary means updating the version in
+  the source-offer URL, the provenance table, and the release workflow digests
+  in one change. `tests/test_packaging.py` pins the installer's licence row so
+  the setup cannot ship unlicensed code again.
+
