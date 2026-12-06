@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -86,6 +87,11 @@ class FluxAPI:
         self._window = window
         self._jobs: dict[str, _Job] = {}
         self._lock = threading.RLock()
+        # Serialises the settings read-modify-write. Bridge calls arrive on
+        # their own threads, so a Change and a Clear can overlap: both would
+        # read the same file, write it, and the later replace would drop the
+        # other's change.
+        self._settings_lock = threading.Lock()
 
         # In-app update state (see the checkForUpdate/downloadUpdate/
         # installUpdate methods below). _download_lock is held for the whole
@@ -325,6 +331,119 @@ class FluxAPI:
             # keeps its own list of which format belongs where.
             "rings": self.registry.supported_output_rings,
         }
+
+    # --- durable settings ---------------------------------------------------
+    #
+    # The chosen output folder is app state, not page state: it used to live
+    # only in localStorage, which the embedded WebView treats as a `file://`
+    # cache. That made "remembered" fragile - a cleared profile, a different
+    # backend or private mode silently forgot it. The authoritative copy is a
+    # small JSON file in the per-user data directory; the page keeps a copy in
+    # localStorage purely to paint the value before the bridge answers.
+
+    _SETTINGS_FILENAME = "settings.json"
+
+    @staticmethod
+    def _settings_path() -> Path:
+        """Where the durable settings file lives, per platform."""
+        if sys.platform == "win32":
+            base = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA")
+            root = Path(base) if base else Path.home() / "AppData" / "Local"
+        else:
+            base = os.environ.get("XDG_CONFIG_HOME")
+            root = Path(base) if base else Path.home() / ".config"
+        return root / "Flux" / FluxAPI._SETTINGS_FILENAME
+
+    def _read_settings(self) -> dict[str, Any]:
+        """The settings file's contents, or {} when missing or unreadable.
+
+        A corrupt file is treated as empty rather than fatal: settings are a
+        convenience, and refusing to start because a JSON file was truncated
+        would be a worse bug than forgetting one folder.
+        """
+        try:
+            raw = self._settings_path().read_text(encoding="utf-8")
+            data = json.loads(raw)
+        except (OSError, ValueError):
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    def _write_settings(self, data: dict[str, Any]) -> None:
+        """Replace the settings file atomically (write-then-rename).
+
+        The temp file is unique per write: a fixed ``settings.json.tmp`` would
+        be clobbered by a concurrent caller, and one caller's ``os.replace``
+        would then fail or publish the other's half-written contents. A crash
+        mid-write still leaves the old file intact.
+        """
+        path = self._settings_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        handle = tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            prefix=path.name + ".",
+            suffix=".tmp",
+            dir=str(path.parent),
+            delete=False,
+        )
+        temp_name = handle.name
+        try:
+            with handle:
+                handle.write(json.dumps(data, indent=2) + "\n")
+            os.replace(temp_name, path)
+        finally:
+            try:
+                os.unlink(temp_name)
+            except OSError:
+                pass
+
+    def getSettings(self) -> dict[str, Any]:
+        """The remembered output folder, and whether it still exists.
+
+        The path is returned even when the directory has gone: the settings
+        screen should say "this folder is missing" instead of showing an empty
+        field, so the user can see what happened and pick a new one.
+        """
+        stored = self._read_settings().get("outputDir")
+        output_dir = stored.strip() if isinstance(stored, str) else ""
+        exists = bool(output_dir) and Path(output_dir).expanduser().is_dir()
+        return {"outputDir": output_dir, "outputDirExists": exists}
+
+    def setOutputDir(self, path: str | dict[str, Any] | None = None) -> dict[str, Any]:
+        """Remember (or clear, with "") the output folder.
+
+        Only a directory that exists is accepted, so the file cannot become a
+        store of unusable values; a folder that disappears later is reported by
+        getSettings rather than rejected here.
+        """
+        if isinstance(path, dict):
+            path = path.get("path")
+
+        if path is not None and not isinstance(path, str):
+            return self._error("VALIDATION_ERROR", "A folder path is required.")
+
+        value = (path or "").strip()
+        if value and not Path(value).expanduser().is_dir():
+            return self._error(
+                "VALIDATION_ERROR", "Folder does not exist.", {"path": value}
+            )
+
+        # Read-modify-write under the lock: two bridge calls (Change then
+        # Clear) must not interleave between the read and the replace.
+        with self._settings_lock:
+            data = self._read_settings()
+            if value:
+                data["outputDir"] = value
+            else:
+                data.pop("outputDir", None)
+
+            try:
+                self._write_settings(data)
+            except OSError as exc:
+                return self._error("READ_ERROR", str(exc), {"path": value})
+
+        return {"ok": True, "outputDir": value}
+
 
     def pickFiles(self, multiple: bool | dict[str, Any] = True) -> dict[str, Any]:
         if isinstance(multiple, dict):

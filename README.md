@@ -16,7 +16,8 @@
 - 🌈 **Colour profiles kept** — AVIF output carries the source's ICC/XMP instead of being silently reinterpreted as sRGB.
 - 👁️ **Previews** — every row shows a thumbnail; click it for a fullscreen preview modal with an alpha checkerboard backdrop.
 - 📊 **Live progress** — per-row progress bars stream from Python as `flux-progress` events, so conversions never freeze the UI.
-- 📁 **Sticky output folder** — pick an output folder once (it is remembered) and jump to it with **Open output folder**.
+- ⚙️ **Settings screen** — a gear in the header opens a settings screen; the gear turns a quarter turn while it is open. More options will live here.
+- 📁 **Output folder in Settings** — choose where converted files go from the settings screen, then jump there with **Open output folder**.
 - 🌗 **Light / dark theme** — follows the OS until you choose a side, then remembers your choice.
 - 🔔 **In-app updates** — a bell in the header shows a yellow badge when a newer GitHub release exists; download it with live progress and speed, then restart straight into the new version.
 - 🔒 **Offline-first** — Vue, Tailwind and the Inter font are vendored/committed; there is no CDN and no runtime network call except the update check.
@@ -31,9 +32,9 @@ flux/
 ├── .github/
 │   └── workflows/
 │       ├── test.yml              # CI: pytest matrix, frontend checks, CSS freshness, Inno script
-│       └── release.yml           # CD: v* tags → flux.exe + flux-setup-<ver>.exe (+ SHA-256)
+│       └── release.yml           # CD: v* tags → portable zip + flux-setup-<ver>.exe (+ SHA-256)
 ├── installer/
-│   └── flux.iss                  # Inno Setup script (packages dist/flux.exe into the setup)
+│   └── flux.iss                  # Inno Setup script (packages dist/flux/ into the setup)
 ├── scripts/
 │   ├── check-frontend.js         # node syntax/template/index checks (no npm dependencies)
 │   └── ui/                       # headless-browser UI checks (no npm dependencies)
@@ -61,12 +62,12 @@ flux/
 │       └── frontend/             # Vue 3 + Tailwind (vendored, no bundler)
 │           ├── index.html
 │           ├── main.js           # App state and wiring
-│           ├── components/       # AppHeader, UpdateBell, DropZone, FileList, FileRow, ConversionOptions, ...
+│           ├── components/       # AppHeader, SettingsButton/SettingsPanel, UpdateBell, DropZone, FileList, FileRow, ...
 │           ├── composables/      # useFlux (bridge calls), useTheme
 │           ├── assets/           # input.css (source) + app.css (compiled, committed)
 │           └── vendor/           # vue.global.prod.js
 ├── tests/                        # pytest suite (version sync + updater primitives)
-├── flux.spec                     # PyInstaller spec → dist/flux.exe
+├── flux.spec                     # PyInstaller spec → dist/flux/flux.exe (onedir)
 ├── pyproject.toml                # Metadata, deps, uv_build backend
 └── uv.lock                       # Locked dependency graph
 ```
@@ -123,7 +124,7 @@ flux/
 | Theming        | CSS variables + `dark` class, OS detection, `localStorage` persistence       |
 | Bridge         | `window.pywebview.api` calls + `CustomEvent` progress streams                |
 | Updates        | GitHub Releases API via the standard library (`urllib`) — no extra deps      |
-| Packaging      | [PyInstaller](https://pyinstaller.org/) one-file exe + [Inno Setup](https://jrsoftware.org/isinfo.php) installer |
+| Packaging      | [PyInstaller](https://pyinstaller.org/) onedir bundle + [Inno Setup](https://jrsoftware.org/isinfo.php) installer |
 | CI/CD          | GitHub Actions (`.github/workflows/test.yml`, `release.yml`) + [uv](https://docs.astral.sh/uv/) |
 | Testing        | pytest (backend) + node frontend checks (syntax, templates, page wiring)     |
 
@@ -246,13 +247,13 @@ Download `flux-setup-<version>.exe` from [Releases](https://github.com/agnivesht
 - Start Menu entry always; optional desktop shortcut
 - Uninstall from *Apps & features* / *Add or remove programs*
 
-### Install via the portable executable
+### Install via the portable build
 
-Download `flux.exe` from [Releases](https://github.com/agniveshtm/flux/releases) and run it — no installation and no Python required.
+Download `flux-windows-x64.zip` from [Releases](https://github.com/agniveshtm/flux/releases), unzip it anywhere and run `flux.exe` — no installation and no Python required.
 
-> **Video needs the companion:** the portable exe is a single file and starts image-only. Download `ffmpeg.exe` and `LICENSE-ffmpeg.txt` from the same release and put both in the folder with `flux.exe` to unlock video and audio conversion and keep the GPLv3 licence with the binary. The Windows setup does this for you.
+> **Video needs the companion:** the portable build starts image-only. Download `ffmpeg.exe` and `LICENSE-ffmpeg.txt` from the same release and put both in the folder with `flux.exe` to unlock video and audio conversion and keep the GPLv3 licence with the binary. The Windows setup does this for you.
 
-> **Tip:** Releases carry the exe, the installer, the installer's SHA-256 and the optional `ffmpeg.exe` companion with its licence text. The setup is what the in-app updater downloads — and verifies against that checksum before offering **Restart & update** — so installed copies upgrade themselves in place.
+> **Tip:** Releases carry the portable zip, the installer, the installer's SHA-256 and the optional `ffmpeg.exe` companion with its licence text. The setup is what the in-app updater downloads — and verifies against that checksum before offering **Restart & update** — so installed copies upgrade themselves in place.
 
 ### Install from source (development)
 
@@ -270,14 +271,14 @@ Release artifacts are the exe, the installer, the installer's SHA-256 and the op
 Build the artifacts locally:
 
 ```bash
-uv run pyinstaller flux.spec                    # → dist/flux.exe
+uv run pyinstaller flux.spec                    # → dist/flux/ (onedir + _internal)
 cp vendor/ffmpeg.exe dist/ffmpeg.exe              # sidecar for the installer
 ISCC /DMyAppVersion=0.1.0 installer\flux.iss    # → dist/flux-setup-0.1.0.exe
 ```
 
 The `.iss` packages both binaries into `{app}`. `release.yml` performs the same staging and fails the build if the compiled setup reaches the 100 MB cap.
 
-To diagnose a packaged build, set `FLUX_DEBUG=1`: `webview.start` then runs with `debug=True` and the resolved frontend/icon paths are logged to stderr. The exe is windowed, so stderr only carries output when a handle is attached — e.g. `Start-Process -RedirectStandardError err.txt dist\flux.exe`.
+To diagnose a packaged build, set `FLUX_DEBUG=1`: `webview.start` then runs with `debug=True` and the resolved frontend/icon paths are logged to stderr. The exe is windowed, so stderr only carries output when a handle is attached — e.g. `Start-Process -RedirectStandardError err.txt dist\flux\flux.exe`.
 
 Cut a release:
 
@@ -288,7 +289,7 @@ git tag v0.1.0
 git push origin v0.1.0
 ```
 
-`release.yml` then verifies that the tag, `pyproject.toml` and `flux.__version__` all agree, runs the test suite, builds `flux.exe` (smoke-tested via `--version`), stages the vendored ffmpeg sidecar into `dist\`, compiles the installer with that version, enforces the 100 MB size cap, publishes the installer's SHA-256 beside it (the digest the updater verifies before installing), and uploads those files — plus the optional sidecar and its licence — to the release with auto-generated notes. The tag version is what the updater compares against, so the three-way check is what keeps updates working for everyone already installed.
+`release.yml` then verifies that the tag, `pyproject.toml` and `flux.__version__` all agree, runs the test suite, builds the onedir bundle (`dist\flux\`, smoke-tested via `--version`), stages the vendored ffmpeg sidecar into `dist\`, zips the portable folder, compiles the installer with that version, enforces the 100 MB size cap, publishes the installer's SHA-256 beside it (the digest the updater verifies before installing), and uploads those files — plus the optional sidecar and its licence — to the release with auto-generated notes. The tag version is what the updater compares against, so the three-way check is what keeps updates working for everyone already installed.
 
 ## Documentation
 
@@ -309,9 +310,30 @@ git push origin v0.1.0
 - [GitHub Repository](https://github.com/agniveshtm/flux)
 - [Releases](https://github.com/agniveshtm/flux/releases)
 
-## License
+## Licensing
 
-[MIT](LICENSE) © 2026 [agniveshtm](https://github.com/agniveshtm)
+Flux itself is [MIT](LICENSE) © 2026 [agniveshtm](https://github.com/agniveshtm).
+
+Releases also ship `ffmpeg.exe`, a separate program that is **GPLv3** (the
+gyan.dev essentials build enables libx264). Its licence text travels beside the
+binary as `LICENSE-ffmpeg.txt`, both in the installer and as a release asset.
+Flux runs it as a child process over argv and pipes and never links it, so the
+GPL covers that binary and nothing else in this repository.
+
+**Corresponding source offer.** The shipped binary is built from FFmpeg 9.0.2.
+The exact upstream release source is published by the FFmpeg project at
+<https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz> (`.asc` signature beside it),
+and the build configuration used for the Windows binary is published by its
+builder at <https://www.gyan.dev/ffmpeg/builds/>. This written offer is valid
+for three years from the release date and applies to every copy of
+`ffmpeg.exe` distributed with Flux. If either location stops serving the files,
+open an issue and a copy of the corresponding source will be provided.
+
+**Patent note.** H.264/AVC encoding may require a patent licence in some
+jurisdictions. Flux ships the GPL build rather than Cisco's OpenH264 binary
+because the latter's licence does not cover redistribution inside a bundled
+application. This is a product decision recorded in
+[docs/DECISIONS.md](docs/DECISIONS.md), not legal advice.
 
 
 

@@ -331,6 +331,31 @@ mockSupportedFormats.input.forEach((input) => {
     return { path: '[Dev Mode] Select output folder in native app' };
   }
 
+  // These wait for bridgeUsable() like the update calls, because they also run
+  // at startup: the bridge is injected from a background thread after page
+  // load, and a hasBridge() check that lost that race would return an empty
+  // settings object and silently drop the remembered folder.
+  async function getSettings() {
+    if (!(await bridgeUsable())) {
+      // Browser dev has no settings file; localStorage is all there is.
+      await delay(20);
+      return { outputDir: '', outputDirExists: false };
+    }
+    const result = await callApi('getSettings', []);
+    if (result && typeof result.outputDir === 'string') {
+      return result;
+    }
+    return { outputDir: '', outputDirExists: false };
+  }
+
+  async function setOutputDir(path) {
+    if (!(await bridgeUsable())) {
+      await delay(20);
+      return { ok: true, outputDir: path || '' };
+    }
+    return callApi('setOutputDir', [path || '']);
+  }
+
   async function openOutputDir(path) {
     if (hasBridge()) {
       return callApi('openOutputDir', [{ path }]);
@@ -409,6 +434,8 @@ mockSupportedFormats.input.forEach((input) => {
     pickFiles,
     pickOutputDir,
     openOutputDir,
+    getSettings,
+    setOutputDir,
     onDroppedPaths,
     getFilePreview,
     isNative,

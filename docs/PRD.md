@@ -68,6 +68,34 @@ Deliberate limits:
   (cairosvg, svglib) require cairo, which is unavailable on the build host, and
   raster→SVG output is a potrace-class tracing feature, not a converter feature.
 
+## Phase 2.0 — Foundations
+
+The groundwork the video work needed, most of it invisible to users: the
+converter interface and registry were already able to take a second backend, so
+this phase added the ffmpeg locator, the progress/cancel plumbing and the
+packaging and licence posture that shipping a third-party binary requires.
+
+- **Converter plumbing** — `FFmpegVideoConverter` against the existing
+  `BaseConverter`; one shared `run_ffmpeg()` process pump (stdout drain,
+  `out_time` progress, `q` → CTRL_BREAK → tree-kill cancel) reused by every
+  ffmpeg caller.
+- **Capability gating** — the format matrix is derived from `-encoders` (and
+  later `-muxers`) rather than hardcoded, so a build without a codec simply
+  offers fewer formats.
+- **Packaging** — PyInstaller moved from one-file to **onedir**, and the
+  `ffmpeg.exe` sidecar ships as an Inno Setup sibling of `flux.exe` rather than
+  inside the Python payload. The portable download is the zipped onedir folder.
+- **Licence posture** — GPLv3 sidecar accepted with no linking (argv + pipes);
+  corresponding-source written offer in the README and `vendor/README.md`;
+  `LICENSE-ffmpeg.txt` installed beside the binary; MIT project licence shown
+  by the installer; no EULA, so no reverse-engineering clause conflicts with
+  the GPL's aggregate-distribution condition.
+- **Persistent state** — WebView2 runs non-private with a per-user profile, so
+  the chosen output folder, theme and acknowledged release survive a restart.
+
+Acceptance criteria are listed with the other phases at the end of this
+document.
+
 ## Phase 2.1 — Video conversion
 
 Adds video as an input family and MP4 as an output, driven by a vendored
@@ -100,9 +128,9 @@ Deliberate limits:
   `getSupportedFormats().rings`.
 - The installer ships `ffmpeg.exe` beside `flux.exe` in `{app}`, the same
   directory `locate_ffmpeg` probes in a frozen build, so installed copies get
-  the full video/audio matrix. The portable `flux.exe` remains a single file
-  and is image-only unless the optional `ffmpeg.exe` release asset is copied
-  next to it (documented in the README).
+  the full video/audio matrix. The portable download is the zipped onedir
+  folder and is image-only unless the optional `ffmpeg.exe` release asset is
+  copied next to the unzipped `flux.exe` (documented in the README).
 - LZMA2 solid compression brings the 105 MB binary down to roughly 30 MiB
   inside the setup; `release.yml` measures the real artifact and fails the
   release if it reaches the 100 MB cap rather than trusting that estimate.
@@ -205,6 +233,21 @@ Deliberate limits:
 - [x] AVIF output unchanged after registration (quality, speed, ICC)
 - [x] A build without pillow-heif runs and simply omits the format
 - [x] Tests pass on both CI legs
+
+## Phase 2.0 acceptance criteria
+
+- [x] `FFmpegVideoConverter` implements the existing `BaseConverter`; no
+      interface change was needed
+- [x] Binary locator, two-pipe reader, `out_time` progress parser and the
+      three-rung cancel handler, with the researched behaviours as test oracles
+- [x] Capability gating derives the matrix; no format table is hardcoded
+- [x] `ffmpeg.exe` ships beside `flux.exe` (installer sibling, not in the
+      Python payload) with its GPLv3 text
+- [x] PyInstaller builds onedir; the portable download is the zipped folder
+- [x] Corresponding-source written offer published (README + vendor docs)
+- [x] The installer shows a licence page; the project keeps no EULA
+- [x] WebView2 runs non-private, so the remembered output folder survives a
+      restart
 
 ## Phase 2.1 acceptance criteria
 

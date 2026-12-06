@@ -55,7 +55,7 @@ jobs:
         run: |
           $version = $env:GITHUB_REF_NAME.TrimStart('v')
           $out = Join-Path $env:TEMP 'flux-version.txt'
-          $proc = Start-Process -FilePath ".\dist\flux.exe" -ArgumentList "--version" -Wait -PassThru -RedirectStandardOutput $out
+          $proc = Start-Process -FilePath ".\dist\flux\flux.exe" -ArgumentList "--version" -Wait -PassThru -RedirectStandardOutput $out
           if ($proc.ExitCode -ne 0) { throw "flux.exe --version exited with code $($proc.ExitCode)" }
           $reported = (Get-Content $out -Raw).Trim()
           if ($reported -ne "flux $version") { throw "flux.exe --version reported '$reported', expected 'flux $version'" }
@@ -89,6 +89,14 @@ jobs:
         run: |
           Copy-Item -Path "vendor\ffmpeg.exe" -Destination "dist\ffmpeg.exe"
           if (-not (Test-Path "dist\ffmpeg.exe")) { throw "ffmpeg sidecar was not staged" }
+      - name: Pack the portable onedir build
+        # The build is onedir, so flux.exe is useless without its _internal
+        # payload - the portable download has to be the folder, zipped.
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "dist\flux\flux.exe")) { throw "onedir build missing dist\flux\flux.exe" }
+          Compress-Archive -Path "dist\flux\*" -DestinationPath "dist\flux-windows-x64.zip" -Force
+          if (-not (Test-Path "dist\flux-windows-x64.zip")) { throw "portable archive was not produced" }
       - name: Build Windows setup (Inno Setup)
         shell: pwsh
         run: |
@@ -128,17 +136,18 @@ jobs:
           $digest = (Get-FileHash -Algorithm SHA256 -Path $setup).Hash.ToLower()
           "$digest  flux-setup-$version.exe" | Set-Content -Encoding ascii "dist\flux-setup-$version.exe.sha256"
           if (-not (Test-Path "dist\flux-setup-$version.exe.sha256")) { throw "checksum file was not produced" }
-      - name: Upload exe, setup, sidecar and checksum to GitHub Release
+      - name: Upload the portable archive, setup, sidecar and checksum
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65
         with:
           name: Release ${{ github.ref_name }}
           tag_name: ${{ github.ref_name }}
-          # The last two globs are optional companions for the portable exe:
-          # copy the binary next to flux.exe to unlock video and keep the
-          # licence text beside it (GPLv3). The updater ignores both (no
-          # "setup" in their names) and keeps downloading the installer.
+          # The portable build is a zip because the app is onedir now; the
+          # last two entries are its optional video companions - unzip the
+          # archive, then copy ffmpeg.exe and its GPLv3 text into the same
+          # folder to unlock video. The updater ignores both (no "setup" in
+          # their names) and keeps downloading the installer.
           files: |
-            dist/flux.exe
+            dist/flux-windows-x64.zip
             dist/flux-setup-*.exe
             dist/flux-setup-*.exe.sha256
             dist/ffmpeg.exe

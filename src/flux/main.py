@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import sys
 from pathlib import Path
+from typing import NotRequired, TypedDict
 
 import webview
 
@@ -90,13 +91,74 @@ def _log(text: str) -> None:
         pass
 
 
+def _webview_storage_dir() -> Path:
+    """The per-user directory WebView2 keeps its profile in.
+
+    Everything the page stores with localStorage - the chosen output folder,
+    the theme choice, the acknowledged release - lives in that profile. Under
+    the default private mode WebView2 is handed a fresh temporary profile on
+    every launch, so those values were silently wiped each time the app
+    reopened. A stable per-user path is what makes "remembered" true.
+
+    Windows follows the platform convention (LOCALAPPDATA, falling back to
+    APPDATA and then the home directory); elsewhere it uses XDG_DATA_HOME with
+    ~/.local/share as the fallback.
+    """
+    if sys.platform == "win32":
+        base = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA")
+        root = Path(base) if base else Path.home() / "AppData" / "Local"
+    else:
+        base = os.environ.get("XDG_DATA_HOME")
+        root = Path(base) if base else Path.home() / ".local" / "share"
+    return root / "Flux" / "webview"
+
+
+class _WebviewStartOptions(TypedDict):
+    """The subset of ``webview.start()`` keyword arguments Flux sets.
+
+    Typed rather than ``dict[str, object]`` so ``**options`` is checked
+    against start()'s real signature - a plain dict widened every value to
+    ``object`` and the unpacking was reported as a bad argument for ``func``.
+    """
+
+    private_mode: bool
+    storage_path: NotRequired[str]
+
+
+def _webview_start_options() -> _WebviewStartOptions:
+    """The webview.start() options that make local storage persist.
+
+    ``private_mode=False`` is the part that fixes the bug: without it cookies
+    and localStorage are discarded when the window closes. ``storage_path``
+    additionally keeps that profile in Flux's own directory instead of
+    pywebview's shared default. If the directory cannot be created or written
+    the option is dropped rather than raised - pywebview then falls back to
+    its default profile location, and private mode is still off, so the value
+    survives either way.
+    """
+    options: _WebviewStartOptions = {"private_mode": False}
+    storage = _webview_storage_dir()
+    try:
+        storage.mkdir(parents=True, exist_ok=True)
+        writable = os.access(storage, os.W_OK)
+    except OSError:
+        writable = False
+    if writable:
+        options["storage_path"] = str(storage)
+    else:
+        _log(f"webview storage not writable: {storage} (using the default profile)")
+    return options
+
+
 def _bundled_path(*parts: str) -> Path:
     """Resolve a data file shipped with the app, in source runs and frozen builds.
 
     ``flux.spec`` bundles the runtime data files with a ``flux/`` destination
-    (``("src/flux/frontend", "flux/frontend")``), so inside a one-file build
+    (``("src/flux/frontend", "flux/frontend")``), so inside a frozen build
     they sit at ``<sys._MEIPASS>/flux/...`` - the same position the package
-    occupies in a source checkout (``src/flux/...``).
+    occupies in a source checkout (``src/flux/...``). In the onedir layout
+    ``sys._MEIPASS`` is ``dist/flux/_internal``; in a one-file build it is the
+    extraction directory, and this rule covers both.
 
     For every module imported out of the bundle, ``__file__`` points at exactly
     that package directory - *except for the entry script*. PyInstaller runs
@@ -160,7 +222,11 @@ def main() -> None:
     create_window()
     icon_path = _bundled_path("assets", "favicon.ico")
     _log(f"icon={icon_path} exists={icon_path.is_file()}")
-    webview.start(icon=str(icon_path), debug=_debug_enabled())
+    webview.start(
+        icon=str(icon_path),
+        debug=_debug_enabled(),
+        **_webview_start_options(),
+    )
 
 
 if __name__ == "__main__":

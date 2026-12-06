@@ -250,3 +250,37 @@ through as literals. Tested in Git Bash - curl receives exactly two arguments.
   without pillow-heif. Full suite: 191 passed.
 - Docs: PRD acceptance criteria for both phases ticked, ARCHITECTURE's release
   and sidecar sections updated, README's install/build/CI instructions amended.
+
+## 2026-11-25 (Settings screen — issue #34, primary steps)
+
+- Added `SettingsButton.js` beside `UpdateBell` and `ThemeToggle` in
+  `AppHeader`. The gear rotates a quarter turn while settings is open, with a
+  reduced-motion branch; `aria-expanded` tracks the state and the button keeps
+  the existing ghost-button/icon-only pattern.
+- Added `SettingsPanel.js`, an in-app overlay (`role="dialog"`, focus moved to
+  the close button, Escape to dismiss) holding the output-folder picker and a
+  quiet "more settings will appear here" note. Path selection now reports a
+  visible error in the panel instead of only a console warning.
+- Removed the path bar and its `pick-output-dir` event from `AppFooter`; the
+  footer keeps Convert all, Open output folder and Clear completed. `main.js`
+  owns `settingsOpen`/`outputDirError` and reuses the existing
+  `rememberOutputDir`/`forgetOutputDir` helpers for both entry points.
+- Rebuilt the committed `app.css` from `input.css` (pinned Tailwind 3.4.19) so
+  the overlay and rotation ship offline. Added `scripts/ui/check-settings.js`
+  for the gear, rotation, folder relocation and Escape behaviour.
+- Gates: `check-frontend.js`, pytest (192 passed) and all five headless UI
+  checks pass, including the pre-existing layout/donut/picker checks.
+- Issue #35 (durable path persistence) is deliberately untouched here — the
+  current localStorage write stays as-is until that separate issue is built.
+
+## 2026-11-28 (Phase 2.0 foundations + durable settings)
+
+- Closed out the Phase 2.0 items the research plan left open. **pywebview was running in private mode**, which is why the settings screen never kept its path: WebView2 got a fresh temporary profile every launch and every `localStorage` value was wiped on exit. `webview.start()` now takes `private_mode=False` with a profile under `%LOCALAPPDATA%\Flux\webview` (XDG data dir off Windows), falling back to pywebview's default profile if that path is unwritable rather than failing to start. Proven end to end: a real window wrote a value, a second process read it back.
+
+- Issue #35 also asked for durability outside the page cache, so the output folder now lives in a backend settings file (`%LOCALAPPDATA%\Flux\settings.json`) via new `getSettings()` / `setOutputDir()` bridge calls. localStorage is only the paint-before-the-bridge cache and the migration source; a cache-only value is promoted to the file on first run. `getSettings` reports `outputDirExists`, so a deleted folder is shown in Settings with an explanation instead of silently disappearing, and Convert re-prompts while that error stands. Writes are atomic (temp + replace); a corrupt file reads as empty.
+
+- **PyInstaller moved from one-file to onedir** (`dist/flux/flux.exe` + `_internal/`), the other half of Phase 2.0's packaging item that the sidecar work had not done. Startup no longer unpacks the whole payload to a temp directory. Built and launched locally: `--version` prints `flux 0.5.0`, the window stays up, and `_bundled_path()` resolves `flux/frontend` and `flux/assets` unchanged because `_MEIPASS` now points at `_internal`. The installer packages the whole `dist\flux\` tree; the portable download is `flux-windows-x64.zip` (the folder zipped), and the PR workflow's ISCC check writes a placeholder there.
+
+- Licence posture finished: a **written offer of corresponding source** (FFmpeg 9.0.2 tarball + gyan.dev build configuration, both URLs checked reachable) in the README and `vendor/README.md`; the installer now shows the MIT licence via `LicenseFile`; the AVC patent exposure and the absence of any EULA reverse-engineering clause are recorded in DECISIONS.
+
+- Tests **184 → 209**: `tests/test_startup.py` (profile location, options, unwritable fallback, `main()` wiring), `tests/test_settings.py` (round-trip, dict form, clear, corrupt file, missing-folder report, atomic write), plus packaging pins for onedir and the zipped portable asset. All green: pytest 209, `check-frontend`, and the settings/donut/picker/app/layout UI checks.

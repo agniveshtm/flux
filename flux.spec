@@ -1,12 +1,18 @@
 # -*- mode: python ; coding: utf-8 -*-
 # PyInstaller spec for the Flux Windows executable.
 #
-#   uv run pyinstaller flux.spec     -> dist/flux.exe (one-file, windowed)
+#   uv run pyinstaller flux.spec     -> dist/flux/flux.exe (onedir, windowed)
 #
-# dist/flux.exe is uploaded to each GitHub release as the portable build and
-# is the input for installer/flux.iss, which packages it into
-# dist/flux-setup-<ver>.exe. Both artifacts are published by
-# .github/workflows/release.yml on every v* tag.
+# The onedir layout is deliberate: a one-file build unpacks the whole Python
+# payload to a temp directory on every launch, which costs seconds of startup
+# and is the layout AV scanners treat most suspiciously. With onedir the
+# payload is unpacked once at install time, beside the executable, and
+# sys._MEIPASS points at dist/flux/_internal - so flux.main._bundled_path()
+# keeps resolving flux/frontend and flux/assets unchanged.
+#
+# dist/flux/ is zipped into the portable download and is the input for
+# installer/flux.iss, which packages it into dist/flux-setup-<ver>.exe. Both
+# artifacts are published by .github/workflows/release.yml on every v* tag.
 
 import os
 from PyInstaller.utils.hooks import collect_submodules
@@ -87,16 +93,14 @@ pyz = PYZ(a.pure)
 exe = EXE(
     pyz,
     a.scripts,
-    a.binaries,
-    a.datas,
     [],
+    exclude_binaries=True,
     name="flux",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
     upx=False,
     upx_exclude=[],
-    runtime_tmpdir=None,
     # GUI application: end users must not get a console window. A windowed
     # build still gets a working sys.stdout when the parent supplies a handle,
     # which is what the release smoke test relies on: -RedirectStandardOutput
@@ -110,4 +114,16 @@ exe = EXE(
     codesign_identity=None,
     entitlements_file=None,
     icon="src/flux/assets/favicon.ico",
+)
+
+# onedir: the executable plus its _internal payload, unpacked at build time
+# instead of on every launch.
+coll = COLLECT(
+    exe,
+    a.binaries,
+    a.datas,
+    strip=False,
+    upx=False,
+    upx_exclude=[],
+    name="flux",
 )

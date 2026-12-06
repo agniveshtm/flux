@@ -257,3 +257,63 @@
   because `pick_setup_asset` only matches names containing "setup"/"installer".
   Adding a future `Source` row to the `.iss` means adding a placeholder in
   `test.yml` too, or the PR installer check will fail at compile time.
+
+## 2026-11-28 — Licence posture for the GPL sidecar
+
+- **Decision:** Ship the GPLv3 gyan.dev build and answer the obligations the
+  research report's Phase 2.0 asked for: the GPL choice and the no-linking
+  argument are recorded in 2026-10-24 and 2026-11-23; a **written offer of
+  corresponding source** now lives in the README's Licensing section (FFmpeg
+  9.0.2 upstream tarball plus the gyan.dev build configuration, valid three
+  years) and is mirrored in `vendor/README.md`; the installer shows the MIT
+  project licence via `LicenseFile`, while `LICENSE-ffmpeg.txt` is installed
+  beside the binary; and the project keeps no EULA, so nothing imposes a
+  reverse-engineering prohibition that would conflict with the GPL's
+  aggregate-distribution condition.
+- **Alternatives:** (a) ship the LGPL build and lose libx264, which the
+  Phase 2.1 product decision requires; (b) attach the ~12 MB source tarball to
+  every release instead of offering it by reference; (c) keep the Cisco
+  OpenH264 binary licence, which does not cover a redistributed bundle; (d)
+  add a EULA with a reverse-engineering clause (forbidden by the same
+  aggregate condition).
+- **Why:** GPLv3 §6 requires the corresponding source to be offered when the
+  binary is distributed. A written offer pointing at the exact upstream release
+  and the builder's configuration satisfies that without bloating every release
+  by 12 MB, and both URLs were checked reachable. The patent question stays a
+  product risk rather than a licence one: choosing libx264 converts it from
+  Cisco's binary licence (which excludes this distribution shape) into a
+  copyleft question Flux can answer. That exposure is accepted, documented in
+  the README, and is **not legal advice** - counsel should review it before any
+  commercial distribution.
+- **Consequence:** replacing the vendored binary means updating the version in
+  the source-offer URL, the provenance table, and the release workflow digests
+  in one change. `tests/test_packaging.py` pins the installer's licence row so
+  the setup cannot ship unlicensed code again.
+
+## 2026-11-28 — Output folder lives in a backend settings file, not localStorage
+
+- **Decision:** the chosen output folder is stored in
+  `%LOCALAPPDATA%\Flux\settings.json` (XDG config off Windows) through two
+  bridge calls, `getSettings()` and `setOutputDir(path)`. The page keeps a
+  localStorage copy only as a paint-before-the-bridge cache and as a migration
+  source; WebView2 is additionally started non-private so that cache survives
+  too.
+- **Alternatives:** keep localStorage as the only store (issue #35's bug);
+  store per-conversion in the job record; a full preferences framework with
+  schema versioning for one string.
+- **Why:** the value is app state, not page state. `file://` localStorage is a
+  cache the embedded browser may clear, and it disappeared entirely under
+  pywebview's default private profile - so "remembered" was untrue on every
+  relaunch. A JSON file in the per-user data directory is inspectable, works
+  with any webview backend, and is written atomically (temp file + replace) so
+  a crash cannot leave it corrupt. A corrupt or missing file reads as empty
+  rather than failing startup.
+- **Consequence:** `getSettings()` reports `outputDirExists` so a folder that
+  was deleted is *shown* in Settings with an explanation instead of silently
+  vanishing; Convert re-prompts while that error stands. `setOutputDir`
+  refuses a path that is not a directory, and clearing writes an empty file
+  body. `tests/test_settings.py` pins the location, round-trip, corrupt-file
+  tolerance, atomic write and the missing-folder report; the bridge was also
+  exercised end to end against a real window (write in one process, read back
+  in the next).
+

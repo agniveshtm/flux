@@ -1,6 +1,7 @@
 /**
  * Flux App Footer Component
- * Convert all (primary), Open output folder (ghost), output folder selector, Clear completed
+ * Convert all (primary), Open output folder (ghost), Clear completed.
+ * The output folder is chosen in Settings, not here.
  */
 window.Flux = window.Flux || {};
 window.Flux.AppFooter = {
@@ -23,7 +24,7 @@ window.Flux.AppFooter = {
       default: false,
     },
   },
-  emits: ['convert-all', 'pick-output-dir', 'open-output-dir', 'clear-completed'],
+  emits: ['convert-all', 'open-output-dir', 'clear-completed'],
   computed: {
     canConvert() {
       return this.files.length > 0 && !this.isConverting && this.files.some(f => f.status !== 'done');
@@ -74,28 +75,6 @@ window.Flux.AppFooter = {
         </button>
       </div>
       <div class="flex items-center gap-3 flex-shrink-0">
-        <div class="flex items-center gap-2 px-3 py-2 bg-surface border border-line rounded-lg min-w-[240px] max-w-[360px] relative">
-          <svg class="w-4 h-4 text-muted flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z" />
-          </svg>
-          <span 
-            class="text-sm text-fg truncate flex-1" 
-            :title="outputDir || 'No output folder selected'"
-          >
-            {{ outputDir || 'No output folder selected' }}
-          </span>
-          <button
-            type="button"
-            class="btn-ghost p-1.5 rounded flex-shrink-0"
-            @click="$emit('pick-output-dir')"
-            aria-label="Select output folder"
-            title="Select output folder"
-          >
-            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z" />
-            </svg>
-          </button>
-        </div>
         <button
           type="button"
           class="btn-ghost whitespace-nowrap"
