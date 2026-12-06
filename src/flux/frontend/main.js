@@ -134,7 +134,7 @@ const App = {
   components,
   setup() {
     const { theme, toggleTheme, cleanup: cleanupTheme } = window.Flux.useTheme();
-    const { convert, getProgress, getSupportedFormats, fallbackFormats, pickFiles, pickOutputDir, openOutputDir, onDroppedPaths, getFilePreview, isNative, normalizeDirPath, checkForUpdate, downloadUpdate, installUpdate, onUpdateProgress } = window.Flux.useFlux();
+    const { convert, getProgress, getSupportedFormats, fallbackFormats, pickFiles, pickOutputDir, openOutputDir, onDroppedPaths, getFilePreview, isNative, normalizeDirPath, checkForUpdate, downloadUpdate, installUpdate, onUpdateProgress, getSettings, setOutputDir } = window.Flux.useFlux();
 
     const files = ref([]);
     // All four refs are seeded from the composable's mock instead of empty.
@@ -492,27 +492,37 @@ const App = {
         console.error('Failed to load supported formats:', e);
       }
 
-      // Load saved output directory, unless it is a browser-dev placeholder:
-      // the mock picker stored "[Dev Mode] ..." strings which the native app
-      // then reused, so every conversion failed validation with "The output
-      // directory does not exist". Native flow re-prompts instead.
-      // Load the saved output directory. The value is normalized rather than
-      // trusted: an earlier build stored the native picker's tuple repr
-      // ("('D:\\Projects',)") and the browser-dev placeholder ("[Dev Mode] ..."),
-      // neither of which is a directory - that is what made conversions fail
-      // with "The output directory does not exist". Unusable values are dropped
-      // so the picker is invoked again instead.
-      const rawSavedDir = localStorage.getItem('flux-output-dir');
-      const savedDir = normalizeDirPath(rawSavedDir);
-      if (savedDir) {
-        outputDir.value = savedDir;
-        // Persist the normalization so a value stored in an unusable shape by
-        // an earlier build cannot resurface on the next launch.
-        if (rawSavedDir !== savedDir) {
-          localStorage.setItem('flux-output-dir', savedDir);
+      // Restore the chosen output folder. The durable copy lives in the
+      // backend settings file, because the embedded WebView's file://
+      // localStorage is a cache rather than a store - clearing the profile or
+      // switching backend used to forget the folder. localStorage is only
+      // what paints the value before this call returns, and the migration
+      // source for values an earlier build saved there.
+      try {
+        const saved = await getSettings();
+        const fromBackend = normalizeDirPath(saved && saved.outputDir);
+        const fromCache = normalizeDirPath(localStorage.getItem('flux-output-dir'));
+        const dir = fromBackend || fromCache;
+        if (dir) {
+          outputDir.value = dir;
+          // Persist the normalization so a value stored in an unusable shape
+          // by an earlier build cannot resurface on the next launch.
+          localStorage.setItem('flux-output-dir', dir);
+          if (!fromBackend) {
+            // Cache-only value: make it durable from now on.
+            await setOutputDir(dir);
+          } else if (saved.outputDirExists === false) {
+            // The folder was deleted or renamed since it was chosen. Say so in
+            // Settings instead of silently showing an empty field.
+            outputDirError.value =
+              'The saved output folder is no longer available. Choose another.';
+          }
+        } else {
+          localStorage.removeItem('flux-output-dir');
         }
-      } else {
-        localStorage.removeItem('flux-output-dir');
+      } catch (e) {
+        // Settings are a convenience: a bridge hiccup must not block the app.
+        console.error('Failed to load settings:', e);
       }
     });
 
@@ -627,6 +637,8 @@ const App = {
       outputDir.value = '';
       outputDirError.value = '';
       localStorage.removeItem('flux-output-dir');
+      // Clear the durable copy too, or the next launch would restore it.
+      setOutputDir('').catch(e => console.warn('Could not save settings:', e));
     }
 
     function toggleSettings() {
@@ -646,12 +658,15 @@ const App = {
       outputDir.value = dir;
       outputDirError.value = '';
       localStorage.setItem('flux-output-dir', dir);
+      // The settings file is authoritative, so a pick is written there too;
+      // localStorage alone did not survive a cleared WebView profile.
+      setOutputDir(dir).catch(e => console.warn('Could not save settings:', e));
       return true;
     }
 
     async function handleConvertAll() {
       if (files.value.length === 0 || isConverting.value) return;
-      if (!outputDir.value) {
+      if (!outputDir.value || outputDirError.value) {
         const result = await pickOutputDir();
         if (!rememberOutputDir(result && result.path)) {
           return;
@@ -712,9 +727,11 @@ const App = {
           } else if (result && result.details && result.details.outputDir) {
             // The remembered output folder is gone (deleted/renamed, or an
             // unusable value an earlier build stored): forget it so the next
-            // Convert asks for a real one, instead of failing every time.
+            // Convert asks for a real one, and leave the reason in Settings
+            // rather than only in the console.
             forgetOutputDir();
             const message = 'The output folder is no longer available. Choose a folder to continue.';
+            outputDirError.value = message;
             // Only rows that have not been handed to a job yet. An earlier
             // group may already be converting in the background, and flipping
             // its rows to "error" would orphan a thread that is still writing

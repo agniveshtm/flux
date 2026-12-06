@@ -331,6 +331,32 @@ mockSupportedFormats.input.forEach((input) => {
     return { path: '[Dev Mode] Select output folder in native app' };
   }
 
+  // The durable settings live in a small JSON file the backend owns, because
+  // the embedded WebView's file:// localStorage is a cache: clearing the
+  // profile, switching backend or running private lost the chosen folder.
+  // These two calls are the whole contract; the page keeps localStorage as a
+  // paint-before-the-bridge-answers cache.
+  async function getSettings() {
+    if (hasBridge()) {
+      const result = await callApi('getSettings', []);
+      if (result && typeof result.outputDir === 'string') {
+        return result;
+      }
+      return { outputDir: '', outputDirExists: false };
+    }
+    // Browser dev has no settings file; localStorage is all there is.
+    await delay(20);
+    return { outputDir: '', outputDirExists: false };
+  }
+
+  async function setOutputDir(path) {
+    if (hasBridge()) {
+      return callApi('setOutputDir', [path || '']);
+    }
+    await delay(20);
+    return { ok: true, outputDir: path || '' };
+  }
+
   async function openOutputDir(path) {
     if (hasBridge()) {
       return callApi('openOutputDir', [{ path }]);
@@ -409,6 +435,8 @@ mockSupportedFormats.input.forEach((input) => {
     pickFiles,
     pickOutputDir,
     openOutputDir,
+    getSettings,
+    setOutputDir,
     onDroppedPaths,
     getFilePreview,
     isNative,

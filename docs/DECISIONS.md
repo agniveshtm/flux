@@ -290,3 +290,30 @@
   in one change. `tests/test_packaging.py` pins the installer's licence row so
   the setup cannot ship unlicensed code again.
 
+## 2026-11-28 — Output folder lives in a backend settings file, not localStorage
+
+- **Decision:** the chosen output folder is stored in
+  `%LOCALAPPDATA%\Flux\settings.json` (XDG config off Windows) through two
+  bridge calls, `getSettings()` and `setOutputDir(path)`. The page keeps a
+  localStorage copy only as a paint-before-the-bridge cache and as a migration
+  source; WebView2 is additionally started non-private so that cache survives
+  too.
+- **Alternatives:** keep localStorage as the only store (issue #35's bug);
+  store per-conversion in the job record; a full preferences framework with
+  schema versioning for one string.
+- **Why:** the value is app state, not page state. `file://` localStorage is a
+  cache the embedded browser may clear, and it disappeared entirely under
+  pywebview's default private profile - so "remembered" was untrue on every
+  relaunch. A JSON file in the per-user data directory is inspectable, works
+  with any webview backend, and is written atomically (temp file + replace) so
+  a crash cannot leave it corrupt. A corrupt or missing file reads as empty
+  rather than failing startup.
+- **Consequence:** `getSettings()` reports `outputDirExists` so a folder that
+  was deleted is *shown* in Settings with an explanation instead of silently
+  vanishing; Convert re-prompts while that error stands. `setOutputDir`
+  refuses a path that is not a directory, and clearing writes an empty file
+  body. `tests/test_settings.py` pins the location, round-trip, corrupt-file
+  tolerance, atomic write and the missing-folder report; the bridge was also
+  exercised end to end against a real window (write in one process, read back
+  in the next).
+
