@@ -12,20 +12,64 @@ window.Flux.SettingsPanel = {
   },
   emits: ['close', 'pick-output-dir', 'clear-output-dir'],
   mounted() {
+    // Focus is trapped in the sheet while it is open (aria-modal promises
+    // this), and handed back to whatever opened it - the header gear - when
+    // the sheet closes.
+    this._previousFocus = document.activeElement;
     document.addEventListener('keydown', this.onKeydown);
     if (this.$refs.closeButton) this.$refs.closeButton.focus();
   },
   beforeUnmount() {
     document.removeEventListener('keydown', this.onKeydown);
+    // Hand focus back to the control that opens this screen. The gear is
+    // preferred over the remembered element because a programmatic open may
+    // never have focused the button.
+    const gear = document.querySelector('header button[aria-label="Settings"]');
+    const previous = gear || this._previousFocus;
+    if (
+      previous &&
+      typeof previous.focus === 'function' &&
+      document.contains(previous)
+    ) {
+      previous.focus();
+    }
+    this._previousFocus = null;
   },
   methods: {
+    focusables() {
+      if (!this.$refs.sheet) return [];
+      return Array.from(
+        this.$refs.sheet.querySelectorAll(
+          'a[href], button:not([disabled]), input:not([disabled]), ' +
+          'select:not([disabled]), textarea:not([disabled]), ' +
+          '[tabindex]:not([tabindex="-1"])'
+        )
+      );
+    },
     onKeydown(event) {
-      if (event.key === 'Escape') this.$emit('close');
+      if (event.key === 'Escape') {
+        this.$emit('close');
+        return;
+      }
+      if (event.key !== 'Tab') return;
+      const items = this.focusables();
+      if (!items.length) return;
+      const first = items[0];
+      const last = items[items.length - 1];
+      const active = document.activeElement;
+      const inside = this.$refs.sheet && this.$refs.sheet.contains(active);
+      if (event.shiftKey && (active === first || !inside)) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && (active === last || !inside)) {
+        event.preventDefault();
+        first.focus();
+      }
     },
   },
   template: `
     <div class="settings-overlay" role="dialog" aria-modal="true" aria-labelledby="settings-title">
-      <div class="settings-sheet">
+      <div class="settings-sheet" ref="sheet">
         <div class="settings-header">
           <h2 id="settings-title" class="text-lg font-semibold text-fg">Settings</h2>
           <button

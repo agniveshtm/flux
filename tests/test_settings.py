@@ -16,7 +16,6 @@ from pathlib import Path
 
 import pytest
 
-import flux.window as window_module
 from flux.window import FluxAPI
 
 
@@ -106,11 +105,47 @@ def test_a_corrupt_settings_file_reads_as_empty(settings: Path) -> None:
 
 
 def test_writes_are_atomic(settings: Path, tmp_path: Path) -> None:
-    # Written through a sibling temp file so a crash cannot leave a half
-    # written file that then reads as corrupt.
+    # Written through a unique sibling temp file so a crash cannot leave a
+    # half-written file, and concurrent writers cannot share one temp path.
     folder = tmp_path / "out"
     folder.mkdir()
     FluxAPI().setOutputDir(str(folder))
 
-    assert not settings.with_name(settings.name + ".tmp").exists()
+    leftovers = [p.name for p in settings.parent.iterdir() if p.name != settings.name]
+    assert leftovers == [], f"temp files left behind: {leftovers}"
     assert json.loads(settings.read_text(encoding="utf-8")) == {"outputDir": str(folder)}
+
+
+def test_concurrent_writes_leave_a_valid_file(settings: Path, tmp_path: Path) -> None:
+    # Bridge calls arrive on their own threads, so a Change and a Clear can
+    # overlap. Without the read-modify-write lock and unique temp names, one
+    # write could clobber the other's temp file or publish a torn result. Any
+    # interleaving is fine as long as the file parses and holds one of the
+    # two values.
+    import threading
+
+    alpha = tmp_path / "alpha"
+    beta = tmp_path / "beta"
+    alpha.mkdir()
+    beta.mkdir()
+    api = FluxAPI()
+    barrier = threading.Barrier(8)
+
+    def writer(path: Path) -> None:
+        barrier.wait()
+        for _ in range(20):
+            result = api.setOutputDir(str(path))
+            assert result.get("ok") is True, result
+
+    threads = [
+        threading.Thread(target=writer, args=(alpha if index % 2 else beta,))
+        for index in range(8)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    data = json.loads(settings.read_text(encoding="utf-8"))
+    assert data["outputDir"] in {str(alpha), str(beta)}
+    assert api.getSettings()["outputDir"] == data["outputDir"]

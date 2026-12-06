@@ -331,30 +331,29 @@ mockSupportedFormats.input.forEach((input) => {
     return { path: '[Dev Mode] Select output folder in native app' };
   }
 
-  // The durable settings live in a small JSON file the backend owns, because
-  // the embedded WebView's file:// localStorage is a cache: clearing the
-  // profile, switching backend or running private lost the chosen folder.
-  // These two calls are the whole contract; the page keeps localStorage as a
-  // paint-before-the-bridge-answers cache.
+  // These wait for bridgeUsable() like the update calls, because they also run
+  // at startup: the bridge is injected from a background thread after page
+  // load, and a hasBridge() check that lost that race would return an empty
+  // settings object and silently drop the remembered folder.
   async function getSettings() {
-    if (hasBridge()) {
-      const result = await callApi('getSettings', []);
-      if (result && typeof result.outputDir === 'string') {
-        return result;
-      }
+    if (!(await bridgeUsable())) {
+      // Browser dev has no settings file; localStorage is all there is.
+      await delay(20);
       return { outputDir: '', outputDirExists: false };
     }
-    // Browser dev has no settings file; localStorage is all there is.
-    await delay(20);
+    const result = await callApi('getSettings', []);
+    if (result && typeof result.outputDir === 'string') {
+      return result;
+    }
     return { outputDir: '', outputDirExists: false };
   }
 
   async function setOutputDir(path) {
-    if (hasBridge()) {
-      return callApi('setOutputDir', [path || '']);
+    if (!(await bridgeUsable())) {
+      await delay(20);
+      return { ok: true, outputDir: path || '' };
     }
-    await delay(20);
-    return { ok: true, outputDir: path || '' };
+    return callApi('setOutputDir', [path || '']);
   }
 
   async function openOutputDir(path) {

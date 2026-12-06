@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -86,6 +87,11 @@ class FluxAPI:
         self._window = window
         self._jobs: dict[str, _Job] = {}
         self._lock = threading.RLock()
+        # Serialises the settings read-modify-write. Bridge calls arrive on
+        # their own threads, so a Change and a Clear can overlap: both would
+        # read the same file, write it, and the later replace would drop the
+        # other's change.
+        self._settings_lock = threading.Lock()
 
         # In-app update state (see the checkForUpdate/downloadUpdate/
         # installUpdate methods below). _download_lock is held for the whole
@@ -365,14 +371,31 @@ class FluxAPI:
     def _write_settings(self, data: dict[str, Any]) -> None:
         """Replace the settings file atomically (write-then-rename).
 
-        A crash mid-write must not leave a half-written file that reads as
-        corrupt, so the new contents go to a sibling temp file first.
+        The temp file is unique per write: a fixed ``settings.json.tmp`` would
+        be clobbered by a concurrent caller, and one caller's ``os.replace``
+        would then fail or publish the other's half-written contents. A crash
+        mid-write still leaves the old file intact.
         """
         path = self._settings_path()
         path.parent.mkdir(parents=True, exist_ok=True)
-        temp = path.with_name(path.name + ".tmp")
-        temp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-        os.replace(temp, path)
+        handle = tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            prefix=path.name + ".",
+            suffix=".tmp",
+            dir=str(path.parent),
+            delete=False,
+        )
+        temp_name = handle.name
+        try:
+            with handle:
+                handle.write(json.dumps(data, indent=2) + "\n")
+            os.replace(temp_name, path)
+        finally:
+            try:
+                os.unlink(temp_name)
+            except OSError:
+                pass
 
     def getSettings(self) -> dict[str, Any]:
         """The remembered output folder, and whether it still exists.
@@ -405,16 +428,19 @@ class FluxAPI:
                 "VALIDATION_ERROR", "Folder does not exist.", {"path": value}
             )
 
-        data = self._read_settings()
-        if value:
-            data["outputDir"] = value
-        else:
-            data.pop("outputDir", None)
+        # Read-modify-write under the lock: two bridge calls (Change then
+        # Clear) must not interleave between the read and the replace.
+        with self._settings_lock:
+            data = self._read_settings()
+            if value:
+                data["outputDir"] = value
+            else:
+                data.pop("outputDir", None)
 
-        try:
-            self._write_settings(data)
-        except OSError as exc:
-            return self._error("READ_ERROR", str(exc), {"path": value})
+            try:
+                self._write_settings(data)
+            except OSError as exc:
+                return self._error("READ_ERROR", str(exc), {"path": value})
 
         return {"ok": True, "outputDir": value}
 

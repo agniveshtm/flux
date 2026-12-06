@@ -128,9 +128,9 @@ Deliberate limits:
   `getSupportedFormats().rings`.
 - The installer ships `ffmpeg.exe` beside `flux.exe` in `{app}`, the same
   directory `locate_ffmpeg` probes in a frozen build, so installed copies get
-  the full video/audio matrix. The portable `flux.exe` remains a single file
-  and is image-only unless the optional `ffmpeg.exe` release asset is copied
-  next to it (documented in the README).
+  the full video/audio matrix. The portable download is the zipped onedir
+  folder and is image-only unless the optional `ffmpeg.exe` release asset is
+  copied next to the unzipped `flux.exe` (documented in the README).
 - LZMA2 solid compression brings the 105 MB binary down to roughly 30 MiB
   inside the setup; `release.yml` measures the real artifact and fails the
   release if it reaches the 100 MB cap rather than trusting that estimate.

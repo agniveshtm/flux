@@ -509,8 +509,13 @@ const App = {
           // by an earlier build cannot resurface on the next launch.
           localStorage.setItem('flux-output-dir', dir);
           if (!fromBackend) {
-            // Cache-only value: make it durable from now on.
-            await setOutputDir(dir);
+            // Cache-only value: make it durable from now on. A resolved error
+            // object means the file could not be written - warn rather than
+            // pretend the migration worked.
+            const migrated = await setOutputDir(dir);
+            if (migrated && migrated.code) {
+              console.warn('Could not migrate the saved output folder:', migrated.code);
+            }
           } else if (saved.outputDirExists === false) {
             // The folder was deleted or renamed since it was chosen. Say so in
             // Settings instead of silently showing an empty field.
@@ -633,17 +638,35 @@ const App = {
       });
     }
 
+    // Persisting to the settings file can fail without rejecting: the bridge
+    // answers with an error object (`READ_ERROR`, `VALIDATION_ERROR`). A bare
+    // `.catch` would miss that, the UI would believe it saved, and the old
+    // folder would come back on the next launch - so inspect the result too.
+    function persistOutputDir(dir) {
+      setOutputDir(dir)
+        .then(result => {
+          if (result && result.code) {
+            console.warn('Could not save the output folder:', result.code, result.message);
+            outputDirError.value =
+              result.message || 'The output folder could not be saved.';
+          }
+        })
+        .catch(e => console.warn('Could not save settings:', e));
+    }
+
     function forgetOutputDir() {
       outputDir.value = '';
       outputDirError.value = '';
       localStorage.removeItem('flux-output-dir');
       // Clear the durable copy too, or the next launch would restore it.
-      setOutputDir('').catch(e => console.warn('Could not save settings:', e));
+      persistOutputDir('');
     }
 
     function toggleSettings() {
+      // Deliberately keeps outputDirError: it is the explanation for a folder
+      // that has gone missing, and clearing it here would hide the reason
+      // while leaving the stale path in place for Convert to trip over.
       settingsOpen.value = !settingsOpen.value;
-      if (settingsOpen.value) outputDirError.value = '';
     }
 
     function handleClearOutputDir() {
@@ -660,7 +683,7 @@ const App = {
       localStorage.setItem('flux-output-dir', dir);
       // The settings file is authoritative, so a pick is written there too;
       // localStorage alone did not survive a cleared WebView profile.
-      setOutputDir(dir).catch(e => console.warn('Could not save settings:', e));
+      persistOutputDir(dir);
       return true;
     }
 
@@ -920,10 +943,14 @@ const App = {
 
     async function handlePickOutputDir() {
       const result = await pickOutputDir();
-      if (!rememberOutputDir(result && result.path)) {
+      if (rememberOutputDir(result && result.path)) return;
+      // Cancelling keeps whatever folder was already chosen, so it is only
+      // worth a message when there is nothing to fall back to; flagging it
+      // unconditionally made Convert re-prompt for a folder that still worked.
+      if (!outputDir.value) {
         outputDirError.value = 'No folder selected. Choose a folder to save converted files.';
-        console.warn('Output folder selection returned no usable directory.');
       }
+      console.warn('Output folder selection returned no usable directory.');
     }
 
     async function handleOpenOutputDir() {
