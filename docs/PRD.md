@@ -16,6 +16,21 @@ Flux is a desktop file converter application for general consumers. It provides 
 - Keep conversion operations off the UI thread with progress reporting
 - Publish a project site showing what the app does, its release history and its recent activity, kept current automatically from GitHub (Phase 1.2)
 
+## Subphase status
+
+The research plan (§5 of `research/phase2-video-mobile/REPORT.md`) splits the
+work into these subphases. Status is the whole list, so "what is left" has one
+answer rather than a hint in Non-Goals.
+
+| Subphase | Scope | Status |
+| --- | --- | --- |
+| 2.0 Foundations | Converter plumbing, capability gating, packaging, licence posture, persistent state | **Done** |
+| 2.1 MP4 only | Video → MP4, still frames, animated GIF, GIF as a video input | **Done** |
+| 2.2 Containers and audio | WebM/MKV/MOV/AVI, MP3/WAV extraction, audio ring | **Done** |
+| 2.3 AV1 | AV1 output on the existing containers | Not started |
+| 2.4 HEVC/H.265 | H.265 output, hardware-oriented | Not started |
+| Final — PWA | Browser image converter, `/app/` installable build, gated video | Not started |
+
 ## Phase 1.1 — Format support
 
 `image_converter.INPUT_FORMATS` / `OUTPUT_FORMATS` are the single source of truth.
@@ -178,9 +193,38 @@ Deliberate limits:
 - Everything remains capability-gated: a build without ffmpeg is image-only,
   and the whole suite still runs with no binary at all.
 
+## Phase 2.3 and 2.4 — Remaining video codecs (not started)
+
+The research plan calls this stretch "the format matrix" and leaves its order
+implicit; the split below follows its own numbering, with AV1 before HEVC
+because HEVC's software path is the one the report measures as expensive
+("the better Phase 2.4 story" is hardware encoding). Both add a codec to
+containers the app already writes, so they extend the encoder tables rather
+than the matrix shape.
+
+| Subphase | Scope | Status |
+| --- | --- | --- |
+| **2.3 — AV1** | AV1 output for MP4 and WebM (`libsvtav1` / `libaom-av1` in the shipped build), CRF from the slider on its own scale, gated per encoder like every other target | Not started |
+| **2.4 — HEVC/H.265** | H.265 output, desktop-oriented and licence-sensitive; the report measured the `libkvazaar` software path at 11.55 s for 10 s of 720p and points at hardware HEVC encoders instead | Not started |
+
+Neither is in this release: the encoder, muxer and quality tables gain rows,
+the matrix and donut follow automatically, and the same capability gate keeps
+a build without the codec offering fewer formats.
+
+## Final subphase — smartphone PWA (not started)
+
+The report's last subphase, independent of the desktop matrix: an installable
+web build served at `/app/` with a service worker, the image converter ported
+to the browser first, and video gated honestly (single-threaded ffmpeg.wasm at
+roughly 0.04× native speed, an input-size cap, a duration estimate, the Screen
+Wake Lock, and a tab reload between large jobs). Files arrive through
+`<input type="file">` and leave through the Web Share API; iOS gets Share-menu
+install instructions rather than an install button. Deployed from `push` to
+`main`. MOV and AVI stay desktop-only there, per the Phase 2.2 note above.
+
 ## Non-Goals
 
-- **HEVC/H.265 and AV1 outputs** — Phase 2.3+, not in scope yet
+- **HEVC/H.265 and AV1 outputs** — planned as Phase 2.3/2.4 above, not in this release
 - **Audio formats beyond MP3/WAV** (FLAC, OGG/Opus, M4A) — not in scope yet
 - Cloud/online conversion features — app must work fully offline
 - macOS/Linux installers in v1.0 — Windows only initially
