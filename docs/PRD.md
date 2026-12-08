@@ -16,6 +16,21 @@ Flux is a desktop file converter application for general consumers. It provides 
 - Keep conversion operations off the UI thread with progress reporting
 - Publish a project site showing what the app does, its release history and its recent activity, kept current automatically from GitHub (Phase 1.2)
 
+## Subphase status
+
+The research plan (§5 of `research/phase2-video-mobile/REPORT.md`) splits the
+work into these subphases. Status is the whole list, so "what is left" has one
+answer rather than a hint in Non-Goals.
+
+| Subphase | Scope | Status |
+| --- | --- | --- |
+| 2.0 Foundations | Converter plumbing, capability gating, packaging, licence posture, persistent state | **Done** |
+| 2.1 MP4 only | Video → MP4, still frames, animated GIF, GIF as a video input | **Done** |
+| 2.2 Containers and audio | WebM/MKV/MOV/AVI, MP3/WAV extraction, audio ring | **Done** |
+| 2.3 AV1 | AV1 output on the existing containers | **Done** |
+| 2.4 HEVC/H.265 | H.265 output, software path | **Done** (hardware encoders deferred) |
+| Final — PWA | Browser image converter, `/app/` installable build, gated video | Not started |
+
 ## Phase 1.1 — Format support
 
 `image_converter.INPUT_FORMATS` / `OUTPUT_FORMATS` are the single source of truth.
@@ -166,6 +181,12 @@ Deliberate limits:
 - A container is offered only when **both** halves are available: its video
   encoder *and* the audio codec its muxer is paired with. Advertising WebM
   without `libopus` would promise a file ffmpeg cannot finish.
+- Codec choice is a second, narrower gate inside an offered container:
+  `supported_output_codecs` lists only the codecs this build can encode, so a
+  build without `libx265` simply does not offer HEVC. *Which* codec such a
+  build writes depends on what it does carry — MP4 is H.264 where `libx264`
+  exists, and VP9 or AV1 on a build that has those instead. See Phase 2.3/2.4
+  below.
 - MOV and AVI are desktop deliverables: they are dead ends for browsers, so
   the future PWA must not advertise them as web-playable.
 - WAV inherits the 4 GiB RIFF ceiling (RF64 is not enabled).
@@ -178,9 +199,69 @@ Deliberate limits:
 - Everything remains capability-gated: a build without ffmpeg is image-only,
   and the whole suite still runs with no binary at all.
 
+## Phase 2.3 and 2.4 — AV1 and HEVC as codec choices
+
+A codec is a property of the stream, not of the file: MP4, MKV, MOV and WebM
+all outlive the codec inside them. So neither subphase adds a target to the
+matrix. The container stays the target and the **codec becomes an option
+inside it** — a segmented picker in the options bar, beside Quality — which
+leaves the input→target matrix and the format donut exactly as Phase 2.2 left
+them (DECISIONS 2026-12-08).
+
+| Subphase | Scope | Status |
+| --- | --- | --- |
+| **2.3 — AV1** | AV1 in MP4/MKV/WebM. `libsvtav1` preferred where the build carries it, `libaom-av1` in the shipped one (`-crf 30-50 -b:v 0 -row-mt 1 -cpu-used 6`). Slider maps onto AV1's own 30–50 window. | **Done** |
+| **2.4 — HEVC/H.265** | H.265 via `libx265` (`-preset medium -crf 18-30`, `-x265-params log-level=error`) in MP4/MKV/MOV, tagged `hvc1` in the two ISO-BMFF containers so QuickTime will play it. Slider maps onto 18–30. | **Done** |
+
+Which codecs each container offers, in preference order. The first entry is
+the container's own default, which is what the picker's **Default** resolves to;
+Default itself sends no codec, so each container keeps its own:
+
+| Container | Codecs | Why this set |
+| --- | --- | --- |
+| MP4 | H.264, VP9, AV1, HEVC | The universal container; carries all four legally. |
+| MKV | H.264, VP9, AV1, HEVC | Matroska carries anything. |
+| MOV | H.264, HEVC | QuickTime has no AV1 decoder. |
+| WebM | VP9, AV1 | The WebM spec's own codec set. |
+| AVI | H.264 | No real-world pairing for anything else. |
+
+Deliberate limits:
+
+- **Software encoders only.** Hardware HEVC (`hevc_nvenc`/`_qsv`/`_amf`) and
+  hardware AV1 are compiled into the shipped build but their availability is a
+  per-machine runtime property, not a build one — gating them would need a real
+  encode probe at startup for a path that cannot be verified on user hardware.
+  The report's "hardware may be the better 2.4 story" stays a future ADR.
+- **AV1 is slow here.** The shipped gyan build has no `libsvtav1`, so AV1 runs
+  through `libaom-av1` at its fastest good-quality speed (6): measured ~5.8 s
+  for 3 s of 720p, against ~2 s for `libx265`. A build carrying `libsvtav1`
+  picks it by preference with no code change.
+- An unavailable codec is an **error, not a fallback**: asking for HEVC in WebM
+  fails with "HEVC is not available for webm in this build" instead of quietly
+  writing H.264, which the user could not detect afterwards.
+- The picker only appears when the pending rows leave a real choice. Its
+  untouched state is **Default**, which sends no codec at all — so a batch that
+  mixes containers keeps each one's own default (MP4 H.264, WebM VP9) instead
+  of having the intersection's first entry pushed onto all of them. A mixed
+  batch offers only the **intersection** of codecs: an MP4 + MOV batch offers
+  H.264 and HEVC, plus Default.
+- HEVC remains licence-sensitive and desktop-oriented; browsers are
+  hardware-conditional outside Apple platforms, so the future PWA must not
+  advertise it.
+
+## Final subphase — smartphone PWA (not started)
+
+The report's last subphase, independent of the desktop matrix: an installable
+web build served at `/app/` with a service worker, the image converter ported
+to the browser first, and video gated honestly (single-threaded ffmpeg.wasm at
+roughly 0.04× native speed, an input-size cap, a duration estimate, the Screen
+Wake Lock, and a tab reload between large jobs). Files arrive through
+`<input type="file">` and leave through the Web Share API; iOS gets Share-menu
+install instructions rather than an install button. Deployed from `push` to
+`main`. MOV and AVI stay desktop-only there, per the Phase 2.2 note above.
+
 ## Non-Goals
 
-- **HEVC/H.265 and AV1 outputs** — Phase 2.3+, not in scope yet
 - **Audio formats beyond MP3/WAV** (FLAC, OGG/Opus, M4A) — not in scope yet
 - Cloud/online conversion features — app must work fully offline
 - macOS/Linux installers in v1.0 — Windows only initially

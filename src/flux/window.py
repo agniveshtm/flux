@@ -319,6 +319,11 @@ class FluxAPI:
             # the formats it offers (image, video) without keeping its own
             # list of which is which.
             "kinds": self.registry.supported_output_kinds,
+            # Which codecs each output can carry inside it (video only today,
+            # and only the ones this build's ffmpeg can actually encode). The
+            # options bar offers exactly this list for the targets in play, so
+            # a codec the build lacks is never selectable.
+            "codecs": self.registry.supported_output_codecs,
             # The input->target matrix itself, derived by the registry from
             # which converter reads which input. The frontend renders it as
             # given (and only falls back to deriving its own copy when this

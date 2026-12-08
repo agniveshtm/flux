@@ -242,12 +242,14 @@ class BaseConverter(ABC):
 - **Phase 2.2**: the video converter now writes MP4, WebM, MKV, MOV and AVI,
   and `FFmpegAudioConverter` (`audio_converter.py`, kind `audio`) extracts
   MP3/WAV from the same containers. Codec tables live in
-  `services/ffmpeg.py` — `VIDEO_OUTPUT_ENCODERS` (per-container video
-  preference), `VIDEO_AUDIO_ENCODERS` (AAC for MP4/MOV/AVI, Opus for
+  `services/ffmpeg.py` — `VIDEO_OUTPUT_CODECS` (per-container codec preference,
+  each codec mapped to the encoders that can produce it),
+  `VIDEO_AUDIO_ENCODERS` (AAC for MP4/MOV/AVI, Opus for
   WebM/MKV), `AUDIO_OUTPUT_ENCODERS` (libmp3lame / pcm_s16le), and the
   `VIDEO_OUTPUT_MUXERS`/`AUDIO_OUTPUT_MUXERS` tables (MKV's muxer is
   `matroska`; the rest match their extension). Gating is
-  `video_output_available()` (video encoder **and** its paired audio encoder
+  `video_output_available()` (one encodable codec **and** its paired audio
+  encoder
   **and** the muxer, from a second `-muxers` probe cached like `-encoders`)
   plus `audio_output_available()`. Encoders alone are not enough: a custom
   `FLUX_FFMPEG` build can compile libx264/libopus and leave out the WebM
@@ -258,9 +260,24 @@ class BaseConverter(ABC):
   batch loop (validation, atomic name claim, cleanup, cancel) and
   `clamp_quality` the shared 0–100 clamp; both ffmpeg converters call them, so
   a failure leaves exactly the same nothing behind whichever encoder ran.
-  The quality slider maps per encoder: x264 CRF 18–28, VP9 CRF 10–40,
-  libmp3lame `-q:a` 0–9. A build with no capable binary registers neither
-  converter, so the matrix stays image-only.
+  The quality slider maps per encoder: x264 CRF 18–28, VP9 CRF 10–40, AV1
+  CRF 30–50, x265 CRF 18–30, libmp3lame `-q:a` 0–9. A build with no capable
+  binary registers neither converter, so the matrix stays image-only.
+- **Phase 2.3/2.4 — codecs**: AV1 and HEVC are a choice *inside* a container,
+  not new targets, so the matrix and the donut are unchanged. A container
+  advertises `available_video_codecs()` — the codecs its table lists whose
+  encoder this build carries, first entry = the container's default — and
+  `video_codec_for(target, codec)` resolves which codec will actually be
+  written, returning `None` instead of a substitute when the codec does not
+  fit. Resolving the codec *before* the encoder is what lets the `hvc1` tag
+  follow it: on a build whose only MP4 encoder is libx265 the default is HEVC,
+  and it still gets tagged. The converter's `supported_output_codecs` carries
+  that to the bridge (`getSupportedFormats().codecs`), and the registry
+  collects it like `kinds` and `rings`, so a target that is not offered can
+  never show a codec picker. The picker's first option is **Default**, which
+  sends no codec — a mixed batch then keeps each container's own default
+  rather than the intersection's first entry. Only software encoders are used:
+  `libsvtav1`/`libaom-av1` and `libx265`.
 - **Audio only from video**: `FFmpegAudioConverter` reads `VIDEO_INPUT_FORMATS`
   and nothing else, so the registry's pairing rule keeps MP3/WAV off every
   still row (GIF included) without a special case. The converter's kind puts
@@ -311,8 +328,9 @@ temporary profile each launch, and every `localStorage` value — the chosen
 output folder, the theme, the acknowledged release — is wiped on exit.
 
 **Sidecar (not a Python dependency)**: `vendor/ffmpeg.exe` — gyan.dev
-essentials 9.0.2, GPLv3, ~105 MB, with `libx264`, `libvpx-vp9`, `libopus`,
-`libmp3lame` and `pcm_s16le` (DECISIONS 2026-10-24, 2026-11-01).
+essentials 9.0.2, GPLv3, ~105 MB, with `libx264`, `libvpx-vp9`, `libaom-av1`,
+`libx265`, `libopus`, `libmp3lame` and `pcm_s16le` — no `libsvtav1`, so AV1
+runs through libaom (DECISIONS 2026-10-24, 2026-11-01, 2026-12-08).
 `locate_ffmpeg()` resolves it beside the frozen executable first (the Inno
 Setup deployment path), then `vendor/` in a source checkout, then PATH as a
 dev convenience. The installer copies the binary into `{app}` alongside
@@ -493,7 +511,7 @@ runs on a server, or from a checkout where the `../src/` paths resolve.
   1. **Header** (56px): "Flux" wordmark (accent color, semibold) left; SettingsButton gear, UpdateBell and ThemeToggle right. The gear rotates a quarter turn while settings is open
   2. **DropZone** (flex-1, min 200px): Dashed border, centered content, crimson tint on drag-over, primary "Select files" button
   3. **FileList** (flex-1, scrollable): Table-like rows, each with filename, size, FormatSelect, status badge, ProgressBar, remove button
-  4. **ConversionOptions** (auto height, conditional): Quality slider for lossy targets, GIF dithering toggle — renders nothing when no pending row targets a format that uses them
+  4. **ConversionOptions** (auto height, conditional): codec picker (only when the pending targets leave more than one codec, offering the intersection across them), Quality slider for lossy targets, GIF dithering toggle — renders nothing when no pending row targets a format that uses them
   5. **Footer** (72px): "Convert all" (primary), "Open output folder" (ghost), "Clear completed". The output folder picker moved to Settings
   6. **Settings** (overlay, on demand): output folder picker plus a container for future options; Escape and the close button dismiss it
 

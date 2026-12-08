@@ -42,6 +42,8 @@ flux/
 │       ├── check-layout.js       # equal wings, centred button/ring, no sideways scroll
 │       ├── check-donut.js        # slice pick, kind toggle, keyboard activation
 │       ├── check-picker.js       # row picker's popover: open, pick, Escape, focus
+│       ├── check-codec.js        # codec pills: appearance rules, order, intersection
+│       ├── check-settings.js     # gear, focus trap, Escape, folder relocation
 │       ├── check-app.js          # the shipped frontend mounts clean, over file://
 │       └── measure.js            # prints the rendered geometry
 ├── docs/
@@ -137,7 +139,7 @@ Launch the app (no flags) to get the window — a 900×600 resizable frame, mini
 | **Header**  | Flux wordmark, update bell, light/dark toggle                                    |
 | **Drop zone** | Drag & drop or click; turns crimson while dragging over                        |
 | **File list** | Toolbar (file count, converted count, Clear all) + rows with thumbnail, name, size, format picker, status badge, progress bar, remove button |
-| **Options bar** | Quality slider and GIF dithering toggle — visible only while a pending row targets a format that uses them |
+| **Options bar** | Codec picker (only when the pending rows leave more than one codec), Quality slider and GIF dithering toggle — visible only while a pending row targets a format that uses them |
 | **Footer**  | Convert all · Open output folder · output folder picker · Clear completed        |
 
 ### Update bell
@@ -183,6 +185,8 @@ node scripts/ui/check-app.js      # the shipped frontend mounts clean
 node scripts/ui/check-layout.js   # the layout invariants hold
 node scripts/ui/check-donut.js    # the format ring behaves
 node scripts/ui/check-picker.js   # the row picker's popover behaves
+node scripts/ui/check-codec.js    # the codec picker's appearance rules behave
+node scripts/ui/check-settings.js # the settings overlay behaves
 node scripts/ui/measure.js        # print the rendered geometry
 ```
 

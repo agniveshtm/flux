@@ -109,7 +109,9 @@ function instrumentFrontend() {
   }
   const patched = source.replace(anchor, (all, lead, indent, nl, inner) =>
     `${lead}${indent}window.__flux = { files, bulkTarget, supportedOutputs, ` +
-    `handleSelectTarget };${nl}${nl}${indent}return {${nl}${inner}theme,`
+    `handleSelectTarget, showCodecOption, codecChoices, codecValue, ` +
+    `handleCodecChange, showQualityOption, qualityOverride, isConverting };` +
+    `${nl}${nl}${indent}return {${nl}${inner}theme,`
   );
   fs.writeFileSync(mainPath, patched);
 

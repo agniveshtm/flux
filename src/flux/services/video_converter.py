@@ -10,8 +10,14 @@ The researched process behaviours - progress parsing, continuous stdout
 drain, the three-rung cancel chain, duration from stderr instead of
 ffprobe - live once in flux.services.ffmpeg.run_ffmpeg, shared with the
 image converter's video-to-GIF encode and the audio converter. This module
-owns what is container-specific: the encoder preference table, the CRF
-mappings, the audio pairing and the muxer flags.
+owns what is container- and codec-specific: the CRF windows, the per-encoder
+command lines, the audio pairing and the muxer flags.
+
+Codecs are a property of the stream, not of the file: a container survives
+the codec inside it, so AV1 and HEVC (Phase 2.3/2.4) are a choice *within*
+MP4/MKV/MOV/WebM rather than new targets. available_video_codecs answers
+which of them this build can write, and the options bar offers exactly that
+list - the same capability gate as the format matrix, one level down.
 
 Inputs cover the video containers plus GIF, which the video converter reads
 as an animation source (GIF -> MP4) - GIF is written as an image format by
@@ -35,9 +41,11 @@ from flux.converter import (
 from flux.services.ffmpeg import (
     VIDEO_INPUT_FORMATS,
     VIDEO_OUTPUT_FORMATS,
+    available_video_codecs,
     locate_ffmpeg,
     run_ffmpeg,
     video_available,
+    video_codec_for,
     video_encoder_for,
     video_output_available,
 )
@@ -70,13 +78,41 @@ def vp9_crf(quality: int | None) -> int:
     return 40 - (clamp_quality(quality) * 30) // 100
 
 
+def av1_crf(quality: int | None) -> int:
+    """Slider value -> AV1 CRF, on the researched 30-50 window of 0-63.
+
+    AV1 shares VP9's 0-63 CRF scale but not its window: the report's
+    recommended AV1 range is 30-50, so the whole slider maps inside it. The
+    untouched default sits at the slider's own neutral point (40), which keeps
+    "Default" and "user parked the slider in the middle" the same file.
+    """
+    if quality is None:
+        return 40
+    return 50 - (clamp_quality(quality) * 20) // 100
+
+
+def hevc_crf(quality: int | None) -> int:
+    """Slider value -> x265 CRF, on the researched 18-30 window of 0-51.
+
+    Same neutral-point rule as av1_crf: unset means 24, the slider's middle,
+    rather than x265's own default of 28 - one number per position, so the
+    label and the file always agree.
+    """
+    if quality is None:
+        return 24
+    return 30 - (clamp_quality(quality) * 12) // 100
+
+
 def video_encode_args(encoder: str, quality: int | None) -> list[str]:
     """The video-side command line for one encoder.
 
     One table keyed on encoder name is the whole per-codec divergence: CRF
-    ranges differ (x264 0-51, VP9 0-63), VP9 needs -b:v 0 to mean "CRF
-    mode", and only x264 has presets. Everything else about MP4 output -
-    pixel format, faststart - is identical and lives in _encode_one.
+    ranges and windows differ (x264/x265 0-51, VP9/AV1 0-63), VP9 and libaom
+    need -b:v 0 to mean "CRF mode", the two AV1 encoders spell their speed
+    tier differently ("preset" upwards vs "cpu-used" downwards), and only
+    x265 writes a stderr banner that has to be silenced. Everything else about
+    the output - pixel format, faststart, the HEVC tag - is container-level
+    and lives in container_args / _encode_one.
     """
     if encoder == "libx264":
         return [
@@ -96,6 +132,40 @@ def video_encode_args(encoder: str, quality: int | None) -> list[str]:
             # quality, and letting it also change encode speed would make the
             # same number mean two things. 4 is the mid-fast point of 0-5.
             "-cpu-used", "4",
+            "-pix_fmt", "yuv420p",
+        ]
+    if encoder == "libsvtav1":
+        return [
+            "-c:v", "libsvtav1",
+            "-crf", str(av1_crf(quality)),
+            # SVT-AV1's speed tier runs the other way (0 slowest, ~13
+            # fastest) and needs no -b:v 0 - its CRF is constant-quality
+            # already. 8 is the fast end of still-useful.
+            "-preset", "8",
+            "-pix_fmt", "yuv420p",
+        ]
+    if encoder == "libaom-av1":
+        return [
+            "-c:v", "libaom-av1",
+            "-crf", str(av1_crf(quality)),
+            "-b:v", "0",
+            "-row-mt", "1",
+            # libaom clamps good-quality speeds at 6 (7 and 8 belong to its
+            # realtime usage), and speed 0 is unusable here - minutes for a
+            # few seconds of 360p, measured. 6 is the fastest honest setting.
+            "-cpu-used", "6",
+            "-pix_fmt", "yuv420p",
+        ]
+    if encoder == "libx265":
+        return [
+            "-c:v", "libx265",
+            "-preset", "medium",
+            "-crf", str(hevc_crf(quality)),
+            # x265 prints a multi-line banner and per-frame stats to stderr.
+            # The shared engine parses the Duration from that stream and
+            # picks an error line out of it, so keeping the log at the same
+            # size x264's is keeps both jobs working.
+            "-x265-params", "log-level=error",
             "-pix_fmt", "yuv420p",
         ]
     raise UnsupportedFormatError(f"No video encode arguments for encoder: {encoder}")
@@ -125,20 +195,29 @@ def video_audio_args(target_format: str) -> list[str]:
 AVI_INDEX_RESERVE_BYTES = 65536
 
 
-def container_args(target_format: str) -> list[str]:
-    """Muxer flags specific to one container, or an empty list.
+def container_args(target_format: str, codec: str | None = None) -> list[str]:
+    """Muxer flags for one container (and the codec riding in it), or [].
 
     MP4 gets +faststart so playback can begin before the whole file
     downloads. MOV is otherwise the same command but deliberately without
     it; AVI gets a modest reserve_index_space so a long file can still seek
     reliably (see AVI_INDEX_RESERVE_BYTES for why it is not the research
     table's 16M); MKV and WebM need nothing beyond the codec choice.
+
+    HEVC in MP4/MOV is the one codec-specific flag: ffmpeg's default sample
+    entry for it is ``hev1``, which QuickTime and Apple's players refuse to
+    recognise as playable, while ``hvc1`` is the tag they require. Matroska
+    and WebM have no such notion, so the tag stays with the two ISO-BMFF
+    containers.
     """
+    args: list[str] = []
     if target_format == "mp4":
-        return ["-movflags", "+faststart"]
-    if target_format == "avi":
-        return ["-reserve_index_space", str(AVI_INDEX_RESERVE_BYTES)]
-    return []
+        args += ["-movflags", "+faststart"]
+    elif target_format == "avi":
+        args += ["-reserve_index_space", str(AVI_INDEX_RESERVE_BYTES)]
+    if codec == "hevc" and target_format in ("mp4", "mov"):
+        args += ["-tag:v", "hvc1"]
+    return args
 
 
 class FFmpegVideoConverter(BaseConverter):
@@ -174,6 +253,23 @@ class FFmpegVideoConverter(BaseConverter):
             return []
         return [fmt for fmt in OUTPUT_FORMATS if video_output_available(fmt)]
 
+    @property
+    def supported_output_codecs(self) -> dict[str, list[str]]:
+        """Which codecs this build can write into each container it offers.
+
+        A container is offered when *any* of its codecs is available, so this
+        answers the narrower question inside it: MP4 is offered on a build
+        with only libx264, and lists only h264. The keys are a subset of
+        supported_output_formats for exactly that reason - a target that is
+        not offered can never show a codec picker.
+        """
+        codecs: dict[str, list[str]] = {}
+        for target in self.supported_output_formats:
+            available = available_video_codecs(target)
+            if available:
+                codecs[target] = available
+        return codecs
+
     def convert(
         self,
         input_paths: list[str],
@@ -187,14 +283,36 @@ class FFmpegVideoConverter(BaseConverter):
         if target not in self.supported_output_formats:
             raise UnsupportedFormatError(f"Unsupported output format: {target_format}")
 
-        encoder = video_encoder_for(target)
+        conversion_options = options if isinstance(options, dict) else {}
+        # Anything that is not a non-empty string means "the container's
+        # default codec", which is what an untouched codec picker and every
+        # caller that predates codecs send.
+        requested = conversion_options.get("codec")
+        requested = requested.strip().lower() if isinstance(requested, str) else None
+        requested = requested or None
+
+        # Resolve the codec *before* the encoder: it is what selects the
+        # encoder and what the container's sample-entry tag depends on, so a
+        # build whose only MP4 encoder is libx265 has to know it is writing
+        # HEVC even though nobody asked for a codec by name.
+        codec = video_codec_for(target, requested)
+        encoder = video_encoder_for(target, codec) if codec is not None else None
         ffmpeg = locate_ffmpeg()
-        if encoder is None or ffmpeg is None:
+        if codec is None or encoder is None or ffmpeg is None:
+            # Two different failures with two different fixes: no usable
+            # binary (or no encoder at all), versus a codec this build or this
+            # container does not carry. Falling back to the default codec on
+            # the second would hand back an H.264 file to someone who asked
+            # for HEVC.
+            if requested is not None and codec is None:
+                return ConversionResult(
+                    errors=[
+                        f"{requested.upper()} is not available for {target} in this build."
+                    ]
+                )
             return ConversionResult(
                 errors=["Video conversion is unavailable: no capable ffmpeg build was found."]
             )
-
-        conversion_options = options if isinstance(options, dict) else {}
 
         def encode_one(
             source: Path,
@@ -205,6 +323,7 @@ class FFmpegVideoConverter(BaseConverter):
             return self._encode_one(
                 ffmpeg=ffmpeg,
                 encoder=encoder,
+                codec=codec,
                 target_format=target,
                 source=source,
                 output_path=output_path,
@@ -229,6 +348,7 @@ class FFmpegVideoConverter(BaseConverter):
         self,
         ffmpeg: Path,
         encoder: str,
+        codec: str | None,
         target_format: str,
         source: Path,
         output_path: Path,
@@ -250,8 +370,9 @@ class FFmpegVideoConverter(BaseConverter):
 
         Progress, the stdout drain and the three-rung cancel chain are the
         shared engine's job (flux.services.ffmpeg.run_ffmpeg). Everything
-        container-specific is one of the three tables below: the codec's
-        own CRF scale, the container's audio pairing, and its muxer flags.
+        container- and codec-specific is one of the three tables: the
+        encoder's own CRF scale, the container's audio pairing, and its muxer
+        flags (plus the HEVC sample-entry tag).
         """
         cmd = [
             str(ffmpeg),
@@ -264,7 +385,7 @@ class FFmpegVideoConverter(BaseConverter):
             "-i", str(source),
             *video_encode_args(encoder, options.get("quality")),
             *video_audio_args(target_format),
-            *container_args(target_format),
+            *container_args(target_format, codec),
             str(output_path),
         ]
 

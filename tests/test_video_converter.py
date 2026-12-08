@@ -36,18 +36,24 @@ from flux.converter import UnsupportedFormatError, reserve_unique_output
 from flux.services.ffmpeg import (
     CANCEL_GRACE_SECONDS,
     VIDEO_INPUT_FORMATS,
+    VIDEO_OUTPUT_CODECS,
     VIDEO_OUTPUT_FORMATS,
+    available_video_codecs,
     error_from_stderr,
     parse_duration,
     parse_out_time,
     video_available,
+    video_codec_for,
+    video_encoder_for,
     video_output_available,
 )
 from flux.services.image_converter import PillowImageConverter
 from flux.services.video_converter import (
     AVI_INDEX_RESERVE_BYTES,
     FFmpegVideoConverter,
+    av1_crf,
     container_args,
+    hevc_crf,
     video_audio_args,
     video_encode_args,
     vp9_crf,
@@ -60,10 +66,29 @@ _ENCODERS_BOTH = (
     "Encoders:\n"
     " V....D libx264              libx264 H.264 / AVC / MPEG-4 AVC\n"
     " V....D libvpx-vp9           Google VP9\n"
+    " V....D libaom-av1           libaom AV1 (codec av1)\n"
+    " V....D libx265              libx265 H.265 / HEVC (codec hevc)\n"
     " A....D aac                  AAC (Advanced Audio Coding)\n"
     " A....D libopus              libopus Opus\n"
     " A....D libmp3lame           libmp3lame MP3\n"
     " A....D pcm_s16le            PCM signed 16-bit little-endian\n"
+)
+# Both AV1 encoders present, which is how a build that carries SVT-AV1 looks:
+# the preference table has to pick it over libaom rather than falling back to
+# whichever one happens to be listed first.
+_ENCODERS_AV1_TWINS = (
+    "Encoders:\n"
+    " V....D libaom-av1           libaom AV1 (codec av1)\n"
+    " V....D libsvtav1            SVT-AV1 encoder (codec av1)\n"
+    " A....D aac                  AAC (Advanced Audio Coding)\n"
+)
+# A build whose only MP4 video encoder is libx265: no libx264, no VP9, no AV1.
+# That makes HEVC the container's *default* codec, which is the case that
+# catches a tag decided from the request instead of from the resolved codec.
+_ENCODERS_X265_ONLY = (
+    "Encoders:\n"
+    " V....D libx265              libx265 H.265 / HEVC (codec hevc)\n"
+    " A....D aac                  AAC (Advanced Audio Coding)\n"
 )
 _ENCODERS_VP9_ONLY = (
     "Encoders:\n"
@@ -243,12 +268,13 @@ def _convert(
     progress_cb=None,
     cancel_event: Event | None = None,
     target_format: str = "mp4",
+    options: dict | None = None,
 ):
     return converter.convert(
         input_paths=input_paths,
         output_dir=str(output_dir),
         target_format=target_format,
-        options={},
+        options=options or {},
         progress_cb=progress_cb or (lambda current, total: None),
         cancel_event=cancel_event or Event(),
     )
@@ -309,6 +335,37 @@ def test_vp9_crf_maps_the_slider_window() -> None:
     assert vp9_crf("fast") == 25
 
 
+def test_av1_crf_maps_the_slider_into_its_own_window() -> None:
+    # AV1 shares VP9's 0-63 scale but not its window: the researched range for
+    # AV1 is 30-50, so the whole slider lives inside it. Unset is the slider's
+    # own middle, so "Default" and "parked at 50" cannot produce two files.
+    assert av1_crf(None) == 40
+    assert av1_crf(0) == 50
+    assert av1_crf(50) == 40
+    assert av1_crf(100) == 30
+    assert av1_crf("fast") == 40
+    # Nonsense is clamped, never passed through: ffmpeg rejects -crf 500.
+    assert av1_crf(500) == 30
+    assert av1_crf(-20) == 50
+
+
+def test_hevc_crf_maps_the_slider_into_its_own_window() -> None:
+    # x265 is CRF 0-51 like x264, but its sane window is 18-30 and its unset
+    # value is that window's middle (24) rather than x265's own 28 - one number
+    # per slider position, as with AV1.
+    assert hevc_crf(None) == 24
+    assert hevc_crf(0) == 30
+    assert hevc_crf(50) == 24
+    assert hevc_crf(100) == 18
+    assert hevc_crf("fast") == 24
+    assert hevc_crf(500) == 18
+    assert hevc_crf(-20) == 30
+    # The three scales must stay distinct: collapsing any two would mean one
+    # slider position writes two different qualities from the same number.
+    assert x264_crf(None) != av1_crf(None)
+    assert x264_crf(None) != hevc_crf(None)
+
+
 def test_video_encode_args_is_one_table_per_encoder() -> None:
     x264 = video_encode_args("libx264", None)
     assert "-c:v" in x264 and x264[x264.index("-c:v") + 1] == "libx264"
@@ -326,6 +383,42 @@ def test_video_encode_args_is_one_table_per_encoder() -> None:
 
     with pytest.raises(UnsupportedFormatError):
         video_encode_args("mpeg4", None)
+
+
+def test_av1_and_hevc_arg_rows_name_their_own_knobs() -> None:
+    """Each new encoder's command line, and nothing borrowed from x264's.
+
+    The two AV1 encoders spell their speed tier in opposite directions and only
+    libaom needs -b:v 0 to be in CRF mode; x265 needs its stderr banner
+    silenced or the shared engine's duration parse and error pick read a log
+    full of multicoloured frame statistics.
+    """
+    aom = video_encode_args("libaom-av1", None)
+    assert aom[aom.index("-c:v") + 1] == "libaom-av1"
+    assert aom[aom.index("-crf") + 1] == "40"
+    assert aom[aom.index("-b:v") + 1] == "0"
+    assert aom[aom.index("-cpu-used") + 1] == "6"
+    assert "-preset" not in aom
+
+    svt = video_encode_args("libsvtav1", None)
+    assert svt[svt.index("-c:v") + 1] == "libsvtav1"
+    assert svt[svt.index("-crf") + 1] == "40"
+    # SVT-AV1's CRF is constant-quality already, and its preset runs the other
+    # way: one knob shared between the two would mean "8" encodes at two
+    # different speeds.
+    assert "-b:v" not in svt and "-cpu-used" not in svt
+    assert svt[svt.index("-preset") + 1] == "8"
+
+    x265 = video_encode_args("libx265", None)
+    assert x265[x265.index("-c:v") + 1] == "libx265"
+    assert x265[x265.index("-crf") + 1] == "24"
+    assert x265[x265.index("-preset") + 1] == "medium"
+    assert x265[x265.index("-x265-params") + 1] == "log-level=error"
+    assert x265[x265.index("-pix_fmt") + 1] == "yuv420p"
+    # The slider reaches each encoder's own floor, not a shared number.
+    assert video_encode_args("libx265", 100)[
+        video_encode_args("libx265", 100).index("-crf") + 1
+    ] == "18"
 
 
 def test_video_audio_args_pairs_each_container_with_its_codec() -> None:
@@ -348,6 +441,23 @@ def test_container_args_are_the_muxer_specific_flags() -> None:
     ]
     for target in ("webm", "mkv", "mov"):
         assert container_args(target) == []
+
+
+def test_hevc_is_tagged_hvc1_only_where_that_tag_exists() -> None:
+    """MP4/MOV HEVC needs the hvc1 sample entry; Matroska has no such notion.
+
+    ffmpeg's default tag is hev1, which QuickTime and Apple's players refuse to
+    recognise - the file plays nowhere on the platform HEVC is most wanted on.
+    """
+    assert container_args("mp4", "hevc") == [
+        "-movflags", "+faststart", "-tag:v", "hvc1",
+    ]
+    assert container_args("mov", "hevc") == ["-tag:v", "hvc1"]
+    # Matroska/WebM carry no sample-entry tag, and the other codecs keep
+    # ffmpeg's defaults.
+    assert container_args("mkv", "hevc") == []
+    for codec in (None, "h264", "vp9", "av1"):
+        assert "-tag:v" not in container_args("mp4", codec)
 
 
 def test_error_from_stderr_prefers_the_diagnosis() -> None:
@@ -454,7 +564,198 @@ def test_pick_encoder_follows_the_preference_table(
     ffmpeg_module.reset_probe_cache()
     assert ffmpeg_module.pick_encoder() is None
     assert not ffmpeg_module.video_available()
-    assert not (set(ffmpeg_module.MP4_ENCODERS) & ffmpeg_module.probe_encoders())
+    assert not (
+        set(VIDEO_OUTPUT_CODECS["mp4"]["h264"]) & ffmpeg_module.probe_encoders()
+    )
+
+
+def test_codec_gating_answers_per_container(fake_ffmpeg: Path) -> None:
+    """Which codecs each container offers, on the fixture's encoder set.
+
+    The fake build carries H.264, VP9, libaom AV1 and libx265 - the full matrix
+    minus SVT-AV1 - so MP4 offers all four codecs, WebM the royalty-free pair,
+    AVI only H.264. A codec a container does not list is never answered with a
+    different encoder: that would hand back a file the user cannot tell apart
+    from the one they asked for.
+    """
+    assert available_video_codecs("mp4") == ["h264", "vp9", "av1", "hevc"]
+    assert available_video_codecs("webm") == ["vp9", "av1"]
+    assert available_video_codecs("mkv") == ["h264", "vp9", "av1", "hevc"]
+    assert available_video_codecs("mov") == ["h264", "hevc"]
+    assert available_video_codecs("avi") == ["h264"]
+    # Not a video output, and not a video codec: nothing to offer, and no
+    # exception either - gating answers, it does not argue.
+    assert available_video_codecs("gif") == []
+    assert available_video_codecs("jpg") == []
+
+    # No codec named means the container's default, i.e. the first entry.
+    assert video_encoder_for("mp4") == "libx264"
+    assert video_encoder_for("mp4", "av1") == "libaom-av1"
+    assert video_encoder_for("mp4", "hevc") == "libx265"
+    assert video_encoder_for("webm", "av1") == "libaom-av1"
+    assert video_encoder_for("webm", "hevc") is None
+    assert video_encoder_for("avi", "av1") is None
+    assert video_encoder_for("AVI", " H264 ") == "libx264"
+
+    converter = FFmpegVideoConverter()
+    assert converter.supported_output_codecs == {
+        "mp4": ["h264", "vp9", "av1", "hevc"],
+        "webm": ["vp9", "av1"],
+        "mkv": ["h264", "vp9", "av1", "hevc"],
+        "mov": ["h264", "hevc"],
+        "avi": ["h264"],
+    }
+    # The codec map can only ever name formats the converter offers, so the UI
+    # cannot show a picker for a target that is not in the list.
+    assert set(converter.supported_output_codecs) <= set(
+        converter.supported_output_formats
+    )
+
+
+def test_the_codec_is_resolved_before_the_encoder_and_the_tag(
+    fake_ffmpeg: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A defaulted HEVC write is still tagged hvc1.
+
+    On a build whose only MP4 encoder is libx265, HEVC is the container's
+    *default* codec - nobody asks for it by name. Deciding the sample-entry tag
+    from the (absent) request would write an MP4 that QuickTime refuses, which
+    is why the codec is resolved first and the encoder follows it.
+    """
+    monkeypatch.setenv("FAKE_ENCODERS", _ENCODERS_X265_ONLY)
+    ffmpeg_module.reset_probe_cache()
+    argv_file = tmp_path / "argv.txt"
+    monkeypatch.setenv("FAKE_ARGV_FILE", str(argv_file))
+    clip = _make_clip(tmp_path)
+    outdir = tmp_path / "out"
+    outdir.mkdir()
+
+    assert ffmpeg_module.video_codec_for("mp4") == "hevc"
+    assert ffmpeg_module.video_encoder_for("mp4") == "libx265"
+
+    result = _convert(FFmpegVideoConverter(), [str(clip)], outdir)
+
+    assert not result.errors, result.errors
+    argv = argv_file.read_text(encoding="utf-8").splitlines()
+    assert argv[argv.index("-c:v") + 1] == "libx265"
+    assert argv[argv.index("-tag:v") + 1] == "hvc1"
+
+
+def test_video_codec_for_answers_the_resolved_codec(fake_ffmpeg: Path) -> None:
+    # The resolver the tag and the encoder both key off: explicit names pass
+    # through only when the container and the build can honour them, and the
+    # no-codec case is answered as the container's own default.
+    assert video_codec_for("mp4") == "h264"
+    assert video_codec_for("webm") == "vp9"
+    assert video_codec_for("mp4", "hevc") == "hevc"
+    assert video_codec_for("mp4", " HEVC ") == "hevc"
+    # Not a WebM codec, not an available encoder, not a container, not a codec
+    # in any table: None each time, never a substitute.
+    assert video_codec_for("webm", "hevc") is None
+    assert video_codec_for("mp4", "prores") is None
+    assert video_codec_for("gif") is None
+    assert video_codec_for("mp4", "") is None
+
+
+def test_svt_av1_wins_when_the_build_carries_both(
+    fake_ffmpeg: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The shipped gyan build has no SVT-AV1, so libaom is what runs there. On a
+    # build with both, the preference table has to pick the fast one instead of
+    # whichever -encoders happened to print first.
+    monkeypatch.setenv("FAKE_ENCODERS", _ENCODERS_AV1_TWINS)
+    ffmpeg_module.reset_probe_cache()
+
+    assert video_encoder_for("mp4", "av1") == "libsvtav1"
+    assert available_video_codecs("webm") == ["av1"]
+    # No H.264/VP9/HEVC in that build at all: the containers that need them
+    # stop being offered rather than advertising an encoder they cannot run.
+    assert not video_output_available("avi")
+    assert available_video_codecs("mov") == []
+
+
+def test_a_codec_the_container_cannot_carry_is_refused_not_substituted(
+    fake_ffmpeg: Path, tmp_path: Path
+) -> None:
+    """An unavailable codec is an error, not a silent re-encode.
+
+    The UI only offers codecs from the same tables, so this is the API-boundary
+    case: a stale page, or a direct bridge call. Writing H.264 into the WebM
+    would look like success and be undetectable afterwards.
+    """
+    clip = _make_clip(tmp_path)
+    outdir = tmp_path / "out"
+    outdir.mkdir()
+
+    result = _convert(
+        FFmpegVideoConverter(),
+        [str(clip)],
+        outdir,
+        target_format="webm",
+        options={"codec": "hevc"},
+    )
+
+    assert not result.outputs
+    assert result.errors == ["HEVC is not available for webm in this build."]
+    assert list(outdir.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    ("target", "codec", "encoder", "flags"),
+    [
+        ("mp4", "av1", "libaom-av1", {"-b:v": "0", "-cpu-used": "6"}),
+        ("mkv", "av1", "libaom-av1", {"-row-mt": "1"}),
+        (
+            "mp4",
+            "hevc",
+            "libx265",
+            {"-tag:v": "hvc1", "-x265-params": "log-level=error"},
+        ),
+        ("mov", "hevc", "libx265", {"-tag:v": "hvc1"}),
+        ("mkv", "hevc", "libx265", {"-x265-params": "log-level=error"}),
+    ],
+)
+def test_the_chosen_codec_reaches_the_command_line(
+    fake_ffmpeg: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    target: str,
+    codec: str,
+    encoder: str,
+    flags: dict[str, str],
+) -> None:
+    """One row per container/codec pair, checked against the argv ffmpeg gets.
+
+    The tables are the contract, and this is where the contract reaches a real
+    process: the encoder, the codec's own knobs, and the sample-entry tag for
+    HEVC in the ISO-BMFF containers.
+    """
+    argv_file = tmp_path / "argv.txt"
+    monkeypatch.setenv("FAKE_ARGV_FILE", str(argv_file))
+    clip = _make_clip(tmp_path)
+    outdir = tmp_path / "out"
+    outdir.mkdir()
+
+    result = _convert(
+        FFmpegVideoConverter(),
+        [str(clip)],
+        outdir,
+        target_format=target,
+        options={"codec": codec},
+    )
+
+    assert not result.errors, result.errors
+    argv = argv_file.read_text(encoding="utf-8").splitlines()
+
+    assert argv[argv.index("-c:v") + 1] == encoder
+    for flag, value in flags.items():
+        assert argv[argv.index(flag) + 1] == value, f"{flag} in {argv}"
+
+    if target == "mkv":
+        assert "-tag:v" not in argv, argv
+        assert "-movflags" not in argv, argv
+    if target == "mov":
+        assert "-movflags" not in argv, argv
 
 
 def test_every_ffmpeg_spawn_suppresses_the_console_window(

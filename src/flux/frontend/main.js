@@ -42,6 +42,17 @@ const LOSSY_TARGETS = new Set([
   'mp3',
 ]);
 
+// Codec labels. The keys are the backend's codec names (the registry reports
+// which codecs each container can carry); the values are what people call
+// them. An unknown key falls back to upper case, so a codec added to the
+// backend renders something sensible instead of an empty option.
+const CODEC_LABELS = {
+  h264: 'H.264',
+  vp9: 'VP9',
+  av1: 'AV1',
+  hevc: 'H.265 / HEVC',
+};
+
 // The order a dropped file's target is preselected from, most compatible first.
 //
 // The matrix is derived and getSupportedFormats() returns it sorted, so "the
@@ -159,6 +170,19 @@ const App = {
     // keyed by input) because the two answer different questions.
     const supportedOutputs = ref((fallbackFormats.output || []).map(normalizeExt));
     const supportedFormats = ref(normalizeMatrix(fallbackFormats.targets));
+    // Which codecs each output can carry ({ mp4: ['h264', ...], ... }), from
+    // getSupportedFormats().codecs. Only containers with a real choice appear,
+    // and the order is the backend's preference order, so the first entry is
+    // the container's default. Images and audio never appear at all.
+    //
+    // Deliberately seeded empty rather than from the mock: the other format
+    // refs are seeded so rows can render before the bridge answers, but a
+    // seeded codec list would *advertise* AV1 and HEVC for the moment before
+    // the real capability probe lands, and a build without those encoders
+    // would show a choice it cannot honour. Hiding the picker for that frame
+    // is the honest failure; the mock still supplies codecs in browser dev,
+    // where it is the answer rather than a placeholder.
+    const supportedCodecs = ref({});
 
     // The conversion matrix, derived from what the backend declares rather than
     // hardcoded here - see the comment above the removed TARGETS_BY_INPUT.
@@ -215,6 +239,62 @@ const App = {
     const showQualityOption = computed(() => {
       return [...pendingTargets.value].some((target) => LOSSY_TARGETS.has(target));
     });
+
+    // --- Codec option ------------------------------------------------------
+    // codecOverride is null until the user actually picks one, for the same
+    // reason as qualityOverride: sending a codec on every conversion would
+    // overwrite each container's own default, and those differ (MP4 is H.264,
+    // WebM is VP9). Null means "let each container decide".
+    const codecOverride = ref(null);
+
+    // The codecs offered for the pending rows: the *intersection* over every
+    // target in play, in the first target's preference order. One batch can
+    // hold an MP4 row and a WebM row, and an option only some of them can
+    // honour would be a lie for the rest - so a mixed batch offers the pair
+    // they share and nothing else.
+    const codecChoices = computed(() => {
+      const targets = [...pendingTargets.value].filter(
+        (target) => (supportedCodecs.value[target] || []).length,
+      );
+      if (!targets.length) return [];
+      const common = targets.slice(1).reduce(
+        (acc, target) => acc.filter(
+          (codec) => supportedCodecs.value[target].includes(codec),
+        ),
+        [...supportedCodecs.value[targets[0]]],
+      );
+      // One codec is not a choice, so there is nothing to render either way;
+      // an empty list hides the picker.
+      if (common.length < 2) return [];
+      return [
+        // "Default" is the untouched state and it sends *nothing*, so every
+        // container keeps its own default. Without it a mixed batch would send
+        // the intersection's first entry to all of them - which for MP4 + WebM
+        // is VP9, quietly replacing the MP4 rows' H.264.
+        { value: '', label: 'Default' },
+        ...common.map((value) => ({
+          value,
+          label: CODEC_LABELS[value] || value.toUpperCase(),
+        })),
+      ];
+    });
+
+    const showCodecOption = computed(() => codecChoices.value.length > 0);
+
+    // What the picker shows and what a conversion sends: the user's pick while
+    // it is still offered for these targets, otherwise Default ('' - send
+    // nothing, let the container choose). A stale pick can survive a row being
+    // retargeted, and sending it would then ask for a codec that container
+    // cannot carry.
+    const codecValue = computed(() => {
+      const picked = codecOverride.value;
+      if (!picked) return '';
+      return codecChoices.value.some((choice) => choice.value === picked) ? picked : '';
+    });
+
+    function handleCodecChange(value) {
+      codecOverride.value = value || null;
+    }
 
     const showDitherOption = computed(() => pendingTargets.value.has('gif'));
 
@@ -423,6 +503,10 @@ const App = {
         supportedOutputs.value = (formats.output || []).map(normalizeExt);
         formatKinds.value = formats.kinds || {};
         formatRings.value = formats.rings || null;
+        // The codec choices inside each container this build can write. No
+        // fallback to the mock: an absent key means this backend cannot say,
+        // and the picker stays hidden rather than guessing.
+        supportedCodecs.value = formats.codecs || {};
         const mapping = {};
         if (formats.targets) {
           // The registry computes this per input, pairing each output with
@@ -739,6 +823,11 @@ const App = {
           // overridden, leaving each format's own default in place.
           const jobOptions = { outputDir: outputDir.value };
           if (qualityOverride.value !== null) jobOptions.quality = qualityOverride.value;
+          // Sent only while a codec is actually chosen. Default ('') sends
+          // nothing, and an empty value is also what every other target in the
+          // batch would ignore - the list is already the intersection over the
+          // pending targets, so a sent codec is one each of them can carry.
+          if (codecValue.value) jobOptions.codec = codecValue.value;
           if (showDitherOption.value) jobOptions.dither = dither.value;
 
           const result = await convert(fileObjects, targetFormat, jobOptions);
@@ -1028,10 +1117,14 @@ const App = {
       isConverting,
       showDitherOption,
       showQualityOption,
+      showCodecOption,
       qualityOverride,
+      codecValue,
+      codecChoices,
       dither,
       activeTarget,
       handleQualityChange,
+      handleCodecChange,
       handleQualityReset,
       handleDitherChange,
       hasCompleted,
@@ -1128,10 +1221,14 @@ const App = {
       <ConversionOptions
         :quality="qualityOverride"
         :dither="dither"
+        :codec="codecValue"
+        :codecs="codecChoices"
         :show-quality="showQualityOption"
+        :show-codec="showCodecOption"
         :show-dither="showDitherOption"
         :disabled="isConverting"
         @update:quality="handleQualityChange"
+        @update:codec="handleCodecChange"
         @update:dither="handleDitherChange"
         @reset-quality="handleQualityReset"
       />

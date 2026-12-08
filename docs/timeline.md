@@ -90,7 +90,7 @@ Bugs found and fixed while building it:
 - The theme toggle rendered both icons. `.icon-btn svg { display: block }`
   outranks the UA stylesheet's `[hidden] { display: none }`, so the hidden
   attribute did nothing - and `hidden` is an HTMLElement property, so setting it
-  on an <svg> was unreliable anyway. The swap is now CSS driven by the `.dark`
+  on an `<svg>` was unreliable anyway. The swap is now CSS driven by the `.dark`
   class, with no JavaScript involved.
 - The logo was stretched ~15%. logo-dark.png and logo-light.png are portrait
   (251x290), not square, so a fixed width fought the intrinsic aspect ratio. They
@@ -103,7 +103,7 @@ Bugs found and fixed while building it:
 
 CodeQL reported js/incomplete-multi-character-sanitization on the API fallback's
 stripHTML. Valid on both counts: the sink was innerHTML, which does not run
-<script> but does fetch <img src>, so an onerror payload in a release body would
+`<script>` but does fetch `<img src>`, so an onerror payload in a release body would
 fire - reachable exactly when cache.json is absent. And a single regex pass can
 leave a tag re-formed, which is what the rule documents. Replaced with DOMParser,
 which builds an inert document where scripts never run and no resources are
@@ -149,7 +149,7 @@ through as literals. Tested in Git Bash - curl receives exactly two arguments.
 
 - Added `pillow-heif>=1.8.1` as the second runtime dependency (deliberate exception to Architecture decision 3), capability-gated exactly like AVIF: a build without the dependency simply does not offer HEIF. Rationale in DECISIONS 2026-10-15.
 
-- `.heic` and `.heif` both accepted as inputs (same container); `heic` is the single canonical output, following the `jpeg`/`jpg` precedent. `normalize_format` and the frontend's `normalizeExt` both map `heif` ? `heic`.
+- `.heic` and `.heif` both accepted as inputs (same container); `heic` is the single canonical output, following the `jpeg`/`jpg` precedent. `normalize_format` and the frontend's `normalizeExt` both map `heif` → `heic`.
 
 - HEIF save branch reuses the lossy quality path (default 90, matching JPEG/WebP rather than AVIF's 80 - HEVC coding is roughly JPEG-comparable).
 
@@ -157,7 +157,7 @@ through as literals. Tested in Git Bash - curl receives exactly two arguments.
 
 - Extended `window.py`'s preview allowlist and `pickFiles` filter, `main.js`'s `LOSSY_TARGETS` and `TARGET_PREFERENCE`, and `useFlux.js`'s dev mock - all four format touch points updated deliberately, as `test_formats.py` pins them.
 
-- Tests: 95 ? 110. New HEIF tests cover quality option, quality clamping, transparency preservation, dual-extension input, readback into every target, and the absence gate. All gates green: pytest 110 passed, frontend checks pass, pyright 0 errors, mypy clean.
+- Tests: 95 → 110. New HEIF tests cover quality option, quality clamping, transparency preservation, dual-extension input, readback into every target, and the absence gate. All gates green: pytest 110 passed, frontend checks pass, pyright 0 errors, mypy clean.
 
 - Docs updated: PRD Phase 1.3 section and acceptance criteria, ARCHITECTURE runtime-dependency table, DECISIONS two new ADRs (pillow-heif dependency; HEIC canonical output).
 
@@ -284,3 +284,28 @@ through as literals. Tested in Git Bash - curl receives exactly two arguments.
 - Licence posture finished: a **written offer of corresponding source** (FFmpeg 9.0.2 tarball + gyan.dev build configuration, both URLs checked reachable) in the README and `vendor/README.md`; the installer now shows the MIT licence via `LicenseFile`; the AVC patent exposure and the absence of any EULA reverse-engineering clause are recorded in DECISIONS.
 
 - Tests **184 → 209**: `tests/test_startup.py` (profile location, options, unwritable fallback, `main()` wiring), `tests/test_settings.py` (round-trip, dict form, clear, corrupt file, missing-folder report, atomic write), plus packaging pins for onedir and the zipped portable asset. All green: pytest 209, `check-frontend`, and the settings/donut/picker/app/layout UI checks.
+
+- Fixed a rendering bug in this file: two HTML tags were left outside code spans, and one sat at the start of a line - CommonMark reads that as an HTML block, so the following paragraph was swallowed (the "markdown turned into comments" report). `<svg>` and `<script>`/`<img src>` are backticked now, and two arrows that had been mangled to `?` are restored. The same scan over ARCHITECTURE, PRD and DECISIONS came back clean.
+
+- Enumerated the subphases properly. The PRD listed 2.0/2.1/2.2 but only hinted at 2.3 in Non-Goals and never named 2.4 or the PWA, so "what is left" had no single answer. It now carries a status table for all six subphases plus short scope sections for 2.3 (AV1), 2.4 (HEVC, hardware path per the report's measurement) and the final PWA subphase.
+
+## 2026-12-08 (Phase 2.3 + 2.4 — AV1 and HEVC)
+
+- Shipped AV1 and HEVC as **codec choices inside the containers the app already writes**, not as new targets. A codec is a property of the stream, and MP4/MKV/MOV/WebM all outlive it, so adding `mp4-av1`-style entries would have invented non-standard extensions and doubled the matrix. The container stays the target; the picker sits beside Quality (DECISIONS 2026-12-08).
+
+- `VIDEO_OUTPUT_CODECS` replaces the flat `VIDEO_OUTPUT_ENCODERS` table in `flux/services/ffmpeg.py`: container → codec → encoder preference, where the first codec with a present encoder *is* the container's default. New `available_video_codecs(fmt)` and a codec-aware `video_encoder_for(fmt, codec)`; `pick_encoder()` is now just `video_encoder_for("mp4")`. Codecs offered: MP4/MKV H.264 + VP9 + AV1 + HEVC, WebM VP9 + AV1, MOV H.264 + HEVC, AVI H.264 (AV1 in MOV and HEVC in AVI are real-world dead ends).
+
+- Per-encoder rows in `video_converter`: `libsvtav1` (preferred, absent from the shipped build), `libaom-av1` (`-b:v 0 -row-mt 1 -cpu-used 6` — libaom clamps good-quality speeds at 6, and speed 0 is minutes for seconds of video) and `libx265` (`-preset medium -x265-params log-level=error`, which keeps its stderr banner out of the shared engine's duration parse and error pick). Quality maps per codec as before: AV1 onto its own 30–50 CRF window, HEVC onto 18–30, unset equal to the slider's middle so "Default" and "50" cannot produce different files.
+
+- HEVC in MP4/MOV is tagged `-tag:v hvc1`; ffmpeg's default `hev1` sample entry is the one QuickTime and Apple's players refuse to recognise. Verified with a real encode: the output stream reads `hevc (Main) (hvc1 / 0x31637668)`.
+
+- An unavailable codec is an **error, not a fallback**: `codec: hevc` on a WebM returns "HEVC is not available for webm in this build" rather than quietly writing H.264, which the user could not detect afterwards. A build without `libx265` still writes MP4 as H.264 and simply lists one fewer codec.
+
+- Frontend: a segmented codec row in `ConversionOptions` (no native `<select>` — WebView2 draws it as an OS-shaped grey box, the same reason FormatSelect is a popover). It appears only when the pending rows leave more than one option, offers **Default** plus the intersection across their targets, and falls back to Default when a pick stops applying after a retarget. `getSupportedFormats()` gained a `codecs` key; the browser-dev mock mirrors the tables and is pinned by `tests/test_formats.py`. Rebuilt the committed `app.css` (pinned Tailwind 3.4.19).
+
+- Measured on 3 s of 720p with the shipped gyan build: `libaom-av1` ~5.8 s, `libx265` ~2.0 s, `hevc_qsv` ~1.8 s. **Hardware encoders are deliberately out of scope** — `hevc_nvenc`/`_qsv`/`_amf` are compiled in, but their availability is a per-machine runtime property, so gating them needs a real encode probe at startup for a path that cannot be verified on user hardware. That stays a future ADR.
+
+- Verified end to end through `FluxAPI.convert` against the real binary: MP4/AV1, MP4/HEVC, MKV/AV1, WebM/AV1, MOV/HEVC all produce the right stream and tag, and HEVC-in-WebM / AV1-in-AVI are refused with a job error rather than a wrong file. Tests 210 → 224, plus a new `scripts/ui/check-codec.js`; pytest, `check-frontend` and all six UI checks pass.
+
+- Review round on PR #41 (CodeAnt). Four of its findings were real and are fixed: **a mixed untouched batch sent the intersection's first entry to every row**, so an MP4 + WebM batch wrote VP9 into the MP4s instead of H.264 — the picker now carries an explicit **Default** that sends nothing; **the `hvc1` tag was decided from the request rather than the resolved codec**, so a build whose only MP4 encoder is libx265 would have written untagged HEVC — `video_codec_for()` now resolves the codec first and the encoder and tag follow it; the **codec ref was seeded from the mock**, which advertised codecs the installed ffmpeg may not carry for the frame before the probe landed — it now starts empty; and a **test assertion gated on `video_available()`** could fail on a build with an encoder but no usable muxer, so it is gated on the offered containers instead. The picker also became a proper radio group (one tab stop, arrow keys, Home/End) as the design review asked. One finding was invalid: `check-codec.js` calls `page.close()`, and `openPage()` does return `close` as a function. Tests 224 → 226; `check-codec.js` is now 19 checks.
+
