@@ -174,7 +174,15 @@ const App = {
     // getSupportedFormats().codecs. Only containers with a real choice appear,
     // and the order is the backend's preference order, so the first entry is
     // the container's default. Images and audio never appear at all.
-    const supportedCodecs = ref(fallbackFormats.codecs || {});
+    //
+    // Deliberately seeded empty rather than from the mock: the other format
+    // refs are seeded so rows can render before the bridge answers, but a
+    // seeded codec list would *advertise* AV1 and HEVC for the moment before
+    // the real capability probe lands, and a build without those encoders
+    // would show a choice it cannot honour. Hiding the picker for that frame
+    // is the honest failure; the mock still supplies codecs in browser dev,
+    // where it is the answer rather than a placeholder.
+    const supportedCodecs = ref({});
 
     // The conversion matrix, derived from what the backend declares rather than
     // hardcoded here - see the comment above the removed TARGETS_BY_INPUT.
@@ -236,7 +244,7 @@ const App = {
     // codecOverride is null until the user actually picks one, for the same
     // reason as qualityOverride: sending a codec on every conversion would
     // overwrite each container's own default, and those differ (MP4 is H.264,
-    // WebM is VP9). Null means "let the container decide".
+    // WebM is VP9). Null means "let each container decide".
     const codecOverride = ref(null);
 
     // The codecs offered for the pending rows: the *intersection* over every
@@ -255,27 +263,33 @@ const App = {
         ),
         [...supportedCodecs.value[targets[0]]],
       );
-      return common.map((value) => ({
-        value,
-        label: CODEC_LABELS[value] || value.toUpperCase(),
-      }));
+      // One codec is not a choice, so there is nothing to render either way;
+      // an empty list hides the picker.
+      if (common.length < 2) return [];
+      return [
+        // "Default" is the untouched state and it sends *nothing*, so every
+        // container keeps its own default. Without it a mixed batch would send
+        // the intersection's first entry to all of them - which for MP4 + WebM
+        // is VP9, quietly replacing the MP4 rows' H.264.
+        { value: '', label: 'Default' },
+        ...common.map((value) => ({
+          value,
+          label: CODEC_LABELS[value] || value.toUpperCase(),
+        })),
+      ];
     });
 
-    // One codec is not a choice: the picker stays hidden whenever the
-    // container - or the batch, or the build - leaves exactly one option.
-    const showCodecOption = computed(() => codecChoices.value.length > 1);
+    const showCodecOption = computed(() => codecChoices.value.length > 0);
 
     // What the picker shows and what a conversion sends: the user's pick while
-    // it is still offered for these targets, otherwise the default (the first
-    // entry, i.e. the backend's preference order for the container). A stale
-    // pick can survive a row being retargeted, and sending it would then ask
-    // for a codec that container cannot carry.
+    // it is still offered for these targets, otherwise Default ('' - send
+    // nothing, let the container choose). A stale pick can survive a row being
+    // retargeted, and sending it would then ask for a codec that container
+    // cannot carry.
     const codecValue = computed(() => {
-      const choices = codecChoices.value;
-      if (!choices.length) return null;
       const picked = codecOverride.value;
-      if (picked && choices.some((choice) => choice.value === picked)) return picked;
-      return choices[0].value;
+      if (!picked) return '';
+      return codecChoices.value.some((choice) => choice.value === picked) ? picked : '';
     });
 
     function handleCodecChange(value) {
@@ -489,9 +503,10 @@ const App = {
         supportedOutputs.value = (formats.output || []).map(normalizeExt);
         formatKinds.value = formats.kinds || {};
         formatRings.value = formats.rings || null;
-        // The codec choices inside each container this build can write. A
-        // payload without the key (an older mock) keeps the seeded copy.
-        supportedCodecs.value = formats.codecs || fallbackFormats.codecs || {};
+        // The codec choices inside each container this build can write. No
+        // fallback to the mock: an absent key means this backend cannot say,
+        // and the picker stays hidden rather than guessing.
+        supportedCodecs.value = formats.codecs || {};
         const mapping = {};
         if (formats.targets) {
           // The registry computes this per input, pairing each output with
@@ -808,17 +823,11 @@ const App = {
           // overridden, leaving each format's own default in place.
           const jobOptions = { outputDir: outputDir.value };
           if (qualityOverride.value !== null) jobOptions.quality = qualityOverride.value;
-          // Sent only where the codec applies: while the picker is on screen
-          // (so these targets do have a choice) and only for a group whose own
-          // target can carry it. An audio or image group sharing the batch
-          // gets nothing, and each container keeps its own default otherwise.
-          if (
-            showCodecOption.value
-            && codecValue.value
-            && (supportedCodecs.value[targetFormat] || []).includes(codecValue.value)
-          ) {
-            jobOptions.codec = codecValue.value;
-          }
+          // Sent only while a codec is actually chosen. Default ('') sends
+          // nothing, and an empty value is also what every other target in the
+          // batch would ignore - the list is already the intersection over the
+          // pending targets, so a sent codec is one each of them can carry.
+          if (codecValue.value) jobOptions.codec = codecValue.value;
           if (showDitherOption.value) jobOptions.dither = dither.value;
 
           const result = await convert(fileObjects, targetFormat, jobOptions);

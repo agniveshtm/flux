@@ -43,6 +43,7 @@ from flux.services.ffmpeg import (
     parse_duration,
     parse_out_time,
     video_available,
+    video_codec_for,
     video_encoder_for,
     video_output_available,
 )
@@ -79,6 +80,14 @@ _ENCODERS_AV1_TWINS = (
     "Encoders:\n"
     " V....D libaom-av1           libaom AV1 (codec av1)\n"
     " V....D libsvtav1            SVT-AV1 encoder (codec av1)\n"
+    " A....D aac                  AAC (Advanced Audio Coding)\n"
+)
+# A build whose only MP4 video encoder is libx265: no libx264, no VP9, no AV1.
+# That makes HEVC the container's *default* codec, which is the case that
+# catches a tag decided from the request instead of from the resolved codec.
+_ENCODERS_X265_ONLY = (
+    "Encoders:\n"
+    " V....D libx265              libx265 H.265 / HEVC (codec hevc)\n"
     " A....D aac                  AAC (Advanced Audio Coding)\n"
 )
 _ENCODERS_VP9_ONLY = (
@@ -601,6 +610,51 @@ def test_codec_gating_answers_per_container(fake_ffmpeg: Path) -> None:
     assert set(converter.supported_output_codecs) <= set(
         converter.supported_output_formats
     )
+
+
+def test_the_codec_is_resolved_before_the_encoder_and_the_tag(
+    fake_ffmpeg: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A defaulted HEVC write is still tagged hvc1.
+
+    On a build whose only MP4 encoder is libx265, HEVC is the container's
+    *default* codec - nobody asks for it by name. Deciding the sample-entry tag
+    from the (absent) request would write an MP4 that QuickTime refuses, which
+    is why the codec is resolved first and the encoder follows it.
+    """
+    monkeypatch.setenv("FAKE_ENCODERS", _ENCODERS_X265_ONLY)
+    ffmpeg_module.reset_probe_cache()
+    argv_file = tmp_path / "argv.txt"
+    monkeypatch.setenv("FAKE_ARGV_FILE", str(argv_file))
+    clip = _make_clip(tmp_path)
+    outdir = tmp_path / "out"
+    outdir.mkdir()
+
+    assert ffmpeg_module.video_codec_for("mp4") == "hevc"
+    assert ffmpeg_module.video_encoder_for("mp4") == "libx265"
+
+    result = _convert(FFmpegVideoConverter(), [str(clip)], outdir)
+
+    assert not result.errors, result.errors
+    argv = argv_file.read_text(encoding="utf-8").splitlines()
+    assert argv[argv.index("-c:v") + 1] == "libx265"
+    assert argv[argv.index("-tag:v") + 1] == "hvc1"
+
+
+def test_video_codec_for_answers_the_resolved_codec(fake_ffmpeg: Path) -> None:
+    # The resolver the tag and the encoder both key off: explicit names pass
+    # through only when the container and the build can honour them, and the
+    # no-codec case is answered as the container's own default.
+    assert video_codec_for("mp4") == "h264"
+    assert video_codec_for("webm") == "vp9"
+    assert video_codec_for("mp4", "hevc") == "hevc"
+    assert video_codec_for("mp4", " HEVC ") == "hevc"
+    # Not a WebM codec, not an available encoder, not a container, not a codec
+    # in any table: None each time, never a substitute.
+    assert video_codec_for("webm", "hevc") is None
+    assert video_codec_for("mp4", "prores") is None
+    assert video_codec_for("gif") is None
+    assert video_codec_for("mp4", "") is None
 
 
 def test_svt_av1_wins_when_the_build_carries_both(

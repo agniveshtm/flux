@@ -183,8 +183,10 @@ Deliberate limits:
   without `libopus` would promise a file ffmpeg cannot finish.
 - Codec choice is a second, narrower gate inside an offered container:
   `supported_output_codecs` lists only the codecs this build can encode, so a
-  build without `libx265` still writes MP4 (as H.264) and simply does not offer
-  HEVC. See Phase 2.3/2.4 below.
+  build without `libx265` simply does not offer HEVC. *Which* codec such a
+  build writes depends on what it does carry — MP4 is H.264 where `libx264`
+  exists, and VP9 or AV1 on a build that has those instead. See Phase 2.3/2.4
+  below.
 - MOV and AVI are desktop deliverables: they are dead ends for browsers, so
   the future PWA must not advertise them as web-playable.
 - WAV inherits the 4 GiB RIFF ceiling (RF64 is not enabled).
@@ -211,8 +213,9 @@ them (DECISIONS 2026-12-08).
 | **2.3 — AV1** | AV1 in MP4/MKV/WebM. `libsvtav1` preferred where the build carries it, `libaom-av1` in the shipped one (`-crf 30-50 -b:v 0 -row-mt 1 -cpu-used 6`). Slider maps onto AV1's own 30–50 window. | **Done** |
 | **2.4 — HEVC/H.265** | H.265 via `libx265` (`-preset medium -crf 18-30`, `-x265-params log-level=error`) in MP4/MKV/MOV, tagged `hvc1` in the two ISO-BMFF containers so QuickTime will play it. Slider maps onto 18–30. | **Done** |
 
-Which codecs each container offers, in default-preference order (the first
-entry is the container's default, i.e. what an untouched picker sends):
+Which codecs each container offers, in preference order. The first entry is
+the container's own default, which is what the picker's **Default** resolves to;
+Default itself sends no codec, so each container keeps its own:
 
 | Container | Codecs | Why this set |
 | --- | --- | --- |
@@ -236,9 +239,12 @@ Deliberate limits:
 - An unavailable codec is an **error, not a fallback**: asking for HEVC in WebM
   fails with "HEVC is not available for webm in this build" instead of quietly
   writing H.264, which the user could not detect afterwards.
-- The picker only appears when the pending rows leave a real choice, and a
-  mixed batch offers the **intersection** over its targets — an MP4 + MOV batch
-  offers only H.264 and HEVC.
+- The picker only appears when the pending rows leave a real choice. Its
+  untouched state is **Default**, which sends no codec at all — so a batch that
+  mixes containers keeps each one's own default (MP4 H.264, WebM VP9) instead
+  of having the intersection's first entry pushed onto all of them. A mixed
+  batch offers only the **intersection** of codecs: an MP4 + MOV batch offers
+  H.264 and HEVC, plus Default.
 - HEVC remains licence-sensitive and desktop-oriented; browsers are
   hardware-conditional outside Apple platforms, so the future PWA must not
   advertise it.

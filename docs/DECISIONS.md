@@ -324,8 +324,10 @@
   (`mp4`, `mkv`, `mov`, `webm`, `avi`) and the codec becomes a choice inside it,
   driven by `VIDEO_OUTPUT_CODECS` in `flux/services/ffmpeg.py` (container →
   codec → encoder preference) and surfaced as a segmented picker beside the
-  quality slider. Software encoders only: `libsvtav1`/`libaom-av1` for AV1,
-  `libx265` for HEVC.
+  quality slider. `video_codec_for()` resolves which codec will actually be
+  written — the resolved name, not the request, is what decides the encoder and
+  the `hvc1` sample-entry tag. Software encoders only: `libsvtav1`/`libaom-av1`
+  for AV1, `libx265` for HEVC.
 - **Alternatives:** codec-qualified targets (`mp4-av1`, `.av1`), which invent
   extensions nobody's shell or player recognises and double every matrix row
   and donut ring; a per-row codec column, which multiplies the file-list UI; a
@@ -343,13 +345,18 @@
 - **Consequence:** the picker only renders when the pending rows leave a real
   choice (a single-codec container, an image row, an audio row or a build with
   one encoder hides it), and a mixed batch offers only the intersection across
-  its targets. Asking for a codec the container or build cannot carry is an
+  its targets. Its first option is **Default**, which sends nothing: without it
+  the intersection's first entry would be sent to every row, so an untouched
+  MP4 + WebM batch would quietly write VP9 into the MP4s instead of H.264.
+  Asking for a codec the container or build cannot carry is an
   **error, not a fallback** — a silent H.264 file would be undetectable
   afterwards. HEVC in MP4/MOV is tagged `hvc1`, because ffmpeg's default `hev1`
-  sample entry is the one QuickTime refuses. Hardware encoders stay out until
-  something can probe them honestly at startup, and the report's "hardware may
-  be the better 2.4 story" is therefore still open. `tests/test_video_converter.py`
-  pins the CRF windows, the per-encoder command lines, the tag, and the argv a
-  real process receives; `scripts/ui/check-codec.js` pins the picker's
-  appearance rules.
+  sample entry is the one QuickTime refuses — decided from the *resolved*
+  codec, so a build whose default is HEVC gets the tag without anyone asking
+  for HEVC. Hardware encoders stay out until something can probe them honestly
+  at startup, and the report's "hardware may be the better 2.4 story" is
+  therefore still open. `tests/test_video_converter.py` pins the CRF windows,
+  the per-encoder command lines, the tag, and the argv a real process receives;
+  `scripts/ui/check-codec.js` pins the picker's appearance rules, the Default
+  entry and the radio group's keyboard behaviour.
 

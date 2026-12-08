@@ -313,27 +313,48 @@ def available_video_codecs(target_format: str) -> list[str]:
     return [codec for codec, encoders in table.items() if _pick_encoder(encoders)]
 
 
-def video_encoder_for(target_format: str, codec: str | None = None) -> str | None:
-    """The encoder that will write one codec into one container, or None.
+def video_codec_for(target_format: str, codec: str | None = None) -> str | None:
+    """The codec that will actually be written into a container, or None.
 
-    With no codec the container's *default* codec is chosen - the first entry
-    of its table the build provides - which is what an untouched UI and every
-    pre-codec caller mean. With a codec named, the answer is that codec's
-    encoder or None: a codec neither the build nor the container carries never
-    silently degrades into a different one, because a user who asks for HEVC
+    This is the *resolved* answer, and it exists because the encoder alone is
+    not enough: whether HEVC needs an ``hvc1`` sample entry depends on the
+    codec, so a caller that only knows the encoder has to guess. Resolving the
+    codec first means the default path (no codec named) is just as explicit as
+    the requested one - a build whose only MP4 encoder is libx265 defaults to
+    ``hevc`` and gets tagged accordingly.
+
+    ``None`` means the codec cannot be honoured: the container is unknown, the
+    codec does not belong in it, or this build has no encoder for it. Nothing
+    silently degrades into a different codec, because a user who asks for HEVC
     and receives H.264 has no way to notice.
     """
     table = VIDEO_OUTPUT_CODECS.get(str(target_format).strip().lower())
     if not table:
         return None
-    if codec is None:
-        for encoders in table.values():
-            picked = _pick_encoder(encoders)
-            if picked is not None:
-                return picked
+    if codec is not None:
+        requested = str(codec).strip().lower()
+        encoders = table.get(requested)
+        return requested if encoders and _pick_encoder(encoders) else None
+    # No codec named: the container's default, i.e. the first entry the build
+    # can actually encode.
+    for name, encoders in table.items():
+        if _pick_encoder(encoders):
+            return name
+    return None
+
+
+def video_encoder_for(target_format: str, codec: str | None = None) -> str | None:
+    """The encoder that will write one codec into one container, or None.
+
+    Same contract as video_codec_for, one level down: the container's default
+    codec when none is named, the requested codec's encoder otherwise, and
+    None rather than a substitute when that codec cannot be honoured.
+    """
+    resolved = video_codec_for(target_format, codec)
+    if resolved is None:
         return None
-    encoders = table.get(str(codec).strip().lower())
-    return _pick_encoder(encoders) if encoders else None
+    table = VIDEO_OUTPUT_CODECS[str(target_format).strip().lower()]
+    return _pick_encoder(table[resolved])
 
 
 def audio_encoder_for(target_format: str) -> str | None:

@@ -606,13 +606,16 @@ def test_get_supported_formats_carries_the_codec_table() -> None:
         assert names == available_video_codecs(fmt), (
             f"{fmt} advertises {names}, the probe says {available_video_codecs(fmt)}"
         )
-        # The first entry is the container's default codec - what an untouched
-        # picker sends - and an empty list would leave the UI with a picker it
-        # cannot populate.
+        # The first entry is the container's default codec - what the picker's
+        # "Default" resolves to - and an empty list would leave the UI with a
+        # picker it cannot populate.
         assert names, f"{fmt} advertises no codecs at all"
 
-    if video_available():
-        assert codecs, "a build with video encoders advertises no codecs"
+    # Gated on offered *containers*, not on video_available(): a build can carry
+    # an encoder yet no usable muxer or audio pairing, in which case there is a
+    # video encoder and still nothing to put a codec in.
+    if _available_video_outputs():
+        assert codecs, "a build with video outputs advertises no codecs"
     else:
         assert codecs == {}
 

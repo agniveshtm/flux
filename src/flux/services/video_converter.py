@@ -45,6 +45,7 @@ from flux.services.ffmpeg import (
     locate_ffmpeg,
     run_ffmpeg,
     video_available,
+    video_codec_for,
     video_encoder_for,
     video_output_available,
 )
@@ -287,20 +288,26 @@ class FFmpegVideoConverter(BaseConverter):
         # default codec", which is what an untouched codec picker and every
         # caller that predates codecs send.
         requested = conversion_options.get("codec")
-        codec = requested.strip().lower() if isinstance(requested, str) else None
-        codec = codec or None
+        requested = requested.strip().lower() if isinstance(requested, str) else None
+        requested = requested or None
 
-        encoder = video_encoder_for(target, codec)
+        # Resolve the codec *before* the encoder: it is what selects the
+        # encoder and what the container's sample-entry tag depends on, so a
+        # build whose only MP4 encoder is libx265 has to know it is writing
+        # HEVC even though nobody asked for a codec by name.
+        codec = video_codec_for(target, requested)
+        encoder = video_encoder_for(target, codec) if codec is not None else None
         ffmpeg = locate_ffmpeg()
-        if encoder is None or ffmpeg is None:
+        if codec is None or encoder is None or ffmpeg is None:
             # Two different failures with two different fixes: no usable
-            # binary at all, versus a codec this build (or container) does not
-            # carry. Falling back to the default codec on the second would
-            # hand back an H.264 file to someone who asked for HEVC.
-            if encoder is None and codec is not None:
+            # binary (or no encoder at all), versus a codec this build or this
+            # container does not carry. Falling back to the default codec on
+            # the second would hand back an H.264 file to someone who asked
+            # for HEVC.
+            if requested is not None and codec is None:
                 return ConversionResult(
                     errors=[
-                        f"{codec.upper()} is not available for {target} in this build."
+                        f"{requested.upper()} is not available for {target} in this build."
                     ]
                 )
             return ConversionResult(

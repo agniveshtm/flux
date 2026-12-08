@@ -66,6 +66,35 @@ window.Flux.ConversionOptions = {
       return this.quality === null ? 'Default' : String(this.quality);
     },
   },
+  methods: {
+    // role="radio" promises arrow-key navigation and a single tab stop, and
+    // neither happens by itself on a set of buttons. Without this a keyboard
+    // user tabs through every codec (and the Default entry) to reach the
+    // slider, and the arrows do nothing.
+    handleCodecKeydown(event) {
+      const forward = ['ArrowRight', 'ArrowDown'];
+      const backward = ['ArrowLeft', 'ArrowUp'];
+      if (!forward.includes(event.key) && !backward.includes(event.key)
+          && event.key !== 'Home' && event.key !== 'End') {
+        return;
+      }
+      event.preventDefault();
+      const group = this.$refs.codecGroup;
+      if (!group) return;
+      const buttons = Array.from(group.querySelectorAll('[role="radio"]'));
+      const index = buttons.indexOf(event.currentTarget);
+      if (index < 0) return;
+      const last = buttons.length - 1;
+      let next;
+      if (event.key === 'Home') next = 0;
+      else if (event.key === 'End') next = last;
+      else if (forward.includes(event.key)) next = index === last ? 0 : index + 1;
+      else next = index === 0 ? last : index - 1;
+      const target = buttons[next];
+      target.focus();
+      this.$emit('update:codec', target.dataset.value || '');
+    },
+  },
   template: `
     <div
       v-if="showCodec || showQuality || showDither"
@@ -73,26 +102,32 @@ window.Flux.ConversionOptions = {
     >
       <!-- A segmented row rather than a <select>: WebView2 draws a native
            select as an OS-shaped grey box (the same reason FormatSelect is a
-           popover), and the set is at most four short names. -->
+           popover), and the set is at most five short names. It is a real
+           radio group, so it is one tab stop: Tab moves in and out, the arrow
+           keys move the selection. -->
       <div v-if="showCodec" class="flex items-center gap-2">
         <span class="text-xs text-muted whitespace-nowrap" id="flux-codec-label">Codec</span>
         <div
+          ref="codecGroup"
           class="flex items-center gap-1 p-0.5 rounded-lg border border-line"
           role="radiogroup"
           aria-labelledby="flux-codec-label"
         >
           <button
             v-for="option in codecs"
-            :key="option.value"
+            :key="option.value || 'default'"
             type="button"
             role="radio"
             :aria-checked="option.value === codec"
+            :tabindex="option.value === codec ? 0 : -1"
+            :data-value="option.value"
             class="px-2 py-1 rounded-md text-xs transition-colors duration-150"
             :class="option.value === codec
               ? 'bg-accent text-on-accent font-semibold'
               : 'text-muted hover:text-fg'"
             :disabled="disabled"
             @click="$emit('update:codec', option.value)"
+            @keydown="handleCodecKeydown"
           >
             {{ option.label }}
           </button>

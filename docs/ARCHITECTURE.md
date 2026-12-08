@@ -267,12 +267,17 @@ class BaseConverter(ABC):
   not new targets, so the matrix and the donut are unchanged. A container
   advertises `available_video_codecs()` — the codecs its table lists whose
   encoder this build carries, first entry = the container's default — and
-  `video_encoder_for(target, codec)` answers per codec, returning `None`
-  instead of a substitute when the codec does not fit. The converter's
-  `supported_output_codecs` carries that to the bridge
-  (`getSupportedFormats().codecs`), and the registry collects it like `kinds`
-  and `rings`, so a target that is not offered can never show a codec picker.
-  Only software encoders are used: `libsvtav1`/`libaom-av1` and `libx265`.
+  `video_codec_for(target, codec)` resolves which codec will actually be
+  written, returning `None` instead of a substitute when the codec does not
+  fit. Resolving the codec *before* the encoder is what lets the `hvc1` tag
+  follow it: on a build whose only MP4 encoder is libx265 the default is HEVC,
+  and it still gets tagged. The converter's `supported_output_codecs` carries
+  that to the bridge (`getSupportedFormats().codecs`), and the registry
+  collects it like `kinds` and `rings`, so a target that is not offered can
+  never show a codec picker. The picker's first option is **Default**, which
+  sends no codec — a mixed batch then keeps each container's own default
+  rather than the intersection's first entry. Only software encoders are used:
+  `libsvtav1`/`libaom-av1` and `libx265`.
 - **Audio only from video**: `FFmpegAudioConverter` reads `VIDEO_INPUT_FORMATS`
   and nothing else, so the registry's pairing rule keeps MP3/WAV off every
   still row (GIF included) without a special case. The converter's kind puts

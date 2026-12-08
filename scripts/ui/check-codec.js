@@ -51,22 +51,28 @@ const { check, finish, instrumentFrontend, openPage } = require('./lib');
   `);
 
   try {
-    // 1. A video row with a multi-codec target shows the picker, defaulting to
-    //    the container's first codec.
+    // 1. A video row with a multi-codec target shows the picker. It opens on
+    //    "Default" - the untouched state, which sends no codec at all and so
+    //    lets the container pick its own.
     await setRows([{ name: 'a.mp4', type: 'video/mp4', target: 'mp4' }]);
     await settle(400);
     const mp4 = await pills();
     check('the picker appears for a multi-codec container', !!mp4, 'no codec picker rendered');
     check(
-      'it lists MP4\'s codecs in the backend order',
+      'it lists Default then MP4\'s codecs in the backend order',
       JSON.stringify((mp4 || []).map((pill) => pill.label)) ===
-        JSON.stringify(['H.264', 'VP9', 'AV1', 'H.265 / HEVC']),
+        JSON.stringify(['Default', 'H.264', 'VP9', 'AV1', 'H.265 / HEVC']),
       `rendered ${JSON.stringify(mp4)}`
     );
     check(
-      'the container default is selected',
-      (mp4 || []).filter((pill) => pill.selected).map((pill) => pill.label).join() === 'H.264',
-      'the default codec is not the selected one'
+      'Default is what an untouched picker shows',
+      (mp4 || []).filter((pill) => pill.selected).map((pill) => pill.label).join() === 'Default',
+      `selected ${JSON.stringify((mp4 || []).filter((pill) => pill.selected))}`
+    );
+    check(
+      'and Default sends no codec at all',
+      await page.evaluate('window.__flux.codecValue.value') === '',
+      `codecValue is ${JSON.stringify(await page.evaluate('window.__flux.codecValue.value'))}`
     );
 
     // 2. Picking one moves the selection and nothing else.
@@ -91,7 +97,10 @@ const { check, finish, instrumentFrontend, openPage } = require('./lib');
       `selected ${JSON.stringify(afterPick)}`
     );
 
-    // 3. Two containers in one batch: only the codecs both can carry.
+    // 3. Two containers in one batch: only the codecs both can carry, and the
+    //    untouched state stays Default - which is the whole point. Sending the
+    //    intersection's first entry instead would push VP9 into the MP4 rows
+    //    and quietly replace their H.264.
     await setRows([
       { name: 'a.mp4', type: 'video/mp4', target: 'mp4' },
       { name: 'b.mov', type: 'video/quicktime', target: 'mov' },
@@ -100,25 +109,114 @@ const { check, finish, instrumentFrontend, openPage } = require('./lib');
     const mixed = (await pills() || []).map((pill) => pill.label);
     check(
       'a mixed batch offers the shared codecs only',
-      JSON.stringify(mixed) === JSON.stringify(['H.264', 'H.265 / HEVC']),
+      JSON.stringify(mixed) === JSON.stringify(['Default', 'H.264', 'H.265 / HEVC']),
       `offered ${JSON.stringify(mixed)}`
     );
     // AV1 was picked for MP4 alone and is not a MOV codec: the stale pick falls
-    // back to the container default instead of being sent as-is.
+    // back to Default instead of being sent as-is, or silently becoming H.264.
     check(
-      'a pick the new target cannot carry falls back to the default',
-      await page.evaluate('window.__flux.codecValue.value') === 'h264',
-      `codecValue is ${await page.evaluate('window.__flux.codecValue.value')}`
+      'a pick the new target cannot carry falls back to Default',
+      await page.evaluate('window.__flux.codecValue.value') === '',
+      `codecValue is ${JSON.stringify(await page.evaluate('window.__flux.codecValue.value'))}`
+    );
+    check(
+      'so an untouched mixed batch keeps every container\'s own default',
+      (await pills() || []).filter((pill) => pill.selected).map((pill) => pill.label).join() === 'Default',
+      'a shared codec was preselected for the whole batch'
     );
 
-    // 4. A single-codec container is not a choice: no picker at all.
+    // 4. The group is one tab stop, and the arrow keys move the selection -
+    //    what role="radio" promises and buttons do not do by themselves.
+    await setRows([{ name: 'a.mp4', type: 'video/mp4', target: 'mp4' }]);
+    await settle(400);
+    // The AV1 pick from step 2 is still remembered and applies again now that
+    // MP4 is the only target - the same contract as the quality slider.
+    check(
+      'a remembered pick returns when the targets widen again',
+      await page.evaluate('window.__flux.codecValue.value') === 'av1',
+      `codecValue is ${JSON.stringify(await page.evaluate('window.__flux.codecValue.value'))}`
+    );
+    // Reset to Default so the keyboard walk below starts from a known state.
+    await page.evaluate(`
+      (function(){
+        var buttons = document.querySelectorAll(
+          '[role=radiogroup][aria-labelledby=flux-codec-label] [role=radio]'
+        );
+        for (var i = 0; i < buttons.length; i++) {
+          if (buttons[i].textContent.trim() === 'Default') { buttons[i].click(); return true; }
+        }
+        return false;
+      })()
+    `);
+    await settle(300);
+    check(
+      'clicking Default clears the pick',
+      await page.evaluate('window.__flux.codecValue.value') === '',
+      `codecValue is ${JSON.stringify(await page.evaluate('window.__flux.codecValue.value'))}`
+    );
+    check(
+      'the radio group is a single tab stop',
+      await page.evaluate(`
+        (function(){
+          var buttons = document.querySelectorAll(
+            '[role=radiogroup][aria-labelledby=flux-codec-label] [role=radio]'
+          );
+          var stops = 0;
+          for (var i = 0; i < buttons.length; i++) {
+            if (buttons[i].getAttribute('tabindex') === '0') stops++;
+          }
+          return stops === 1 && buttons.length > 1;
+        })()
+      `),
+      'more than one pill sits in the Tab order'
+    );
+    await page.evaluate(`
+      (function(){
+        document.querySelector('[role=radiogroup][aria-labelledby=flux-codec-label] [aria-checked=true]').focus();
+        return true;
+      })()
+    `);
+    await page.evaluate(`
+      (function(){
+        var focused = document.activeElement;
+        focused.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+        return true;
+      })()
+    `);
+    await settle(300);
+    check(
+      'ArrowRight moves to the next codec and selects it',
+      await page.evaluate('window.__flux.codecValue.value') === 'h264',
+      `codecValue is ${JSON.stringify(await page.evaluate('window.__flux.codecValue.value'))}`
+    );
+    check(
+      'the focus follows the arrow key',
+      (await page.evaluate("document.activeElement ? document.activeElement.textContent.trim() : ''")) === 'H.264',
+      'the focus stayed on the Default pill'
+    );
+    await page.evaluate(`
+      (function(){
+        document.activeElement.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true })
+        );
+        return true;
+      })()
+    `);
+    await settle(300);
+    check(
+      'ArrowLeft walks back to Default',
+      await page.evaluate('window.__flux.codecValue.value') === '',
+      `codecValue is ${JSON.stringify(await page.evaluate('window.__flux.codecValue.value'))}`
+    );
+
+    // 5. A single-codec container is not a choice: no picker at all.
     await setRows([{ name: 'a.avi', type: 'video/x-msvideo', target: 'avi' }]);
     await settle(400);
     check('a single-codec container hides the picker',
       (await pills()) === null,
       'the picker rendered for AVI, which only carries H.264');
 
-    // 5. Images and audio have no codec dimension whatsoever.
+    // 6. Images and audio have no codec dimension whatsoever.
     await setRows([{ name: 'a.jpg', type: 'image/jpeg', target: 'png' }]);
     await settle(400);
     check('an image row never shows a codec picker',
@@ -131,7 +229,7 @@ const { check, finish, instrumentFrontend, openPage } = require('./lib');
       (await pills()) === null,
       'the picker rendered for an MP3 target');
 
-    // 6. While converting, the pills are inert.
+    // 7. While converting, the pills are inert.
     await setRows([{ name: 'a.mp4', type: 'video/mp4', target: 'mp4' }]);
     await settle(400);
     await page.evaluate('window.__flux.isConverting.value = true');
