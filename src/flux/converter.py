@@ -227,6 +227,19 @@ class BaseConverter(ABC):
         """
         return ()
 
+    @property
+    def supported_output_codecs(self) -> dict[str, list[str]]:
+        """Which codecs each output format can carry: format -> codec names.
+
+        Empty for converters whose formats leave no choice - every image
+        format, MP3, WAV. Video is the one place where the container outlives
+        the codec inside it, so the option belongs here rather than in the
+        frontend: the same capability gate that decides which containers
+        appear also decides which codecs appear inside them, and a build
+        missing a codec simply lists fewer.
+        """
+        return {}
+
     @abstractmethod
     def convert(
         self,
@@ -303,6 +316,23 @@ class ConverterRegistry:
             fmt: converter.kind
             for fmt, converter in self._converters.items()
         }
+
+    @property
+    def supported_output_codecs(self) -> dict[str, list[str]]:
+        """The codecs each output format can carry, as format -> codec names.
+
+        Collected from the converters rather than kept here, for the same
+        reason as kinds and rings: the converter that writes a format is the
+        only thing that knows what its build can put in it. Absent formats are
+        the ones with nothing to choose (images, MP3, WAV), so the frontend
+        can treat a missing key as "no codec option".
+        """
+        codecs: dict[str, list[str]] = {}
+        for fmt, converter in self._converters.items():
+            offered = converter.supported_output_codecs.get(fmt)
+            if offered:
+                codecs[fmt] = list(offered)
+        return codecs
 
     @property
     def supported_targets_by_input(self) -> dict[str, list[str]]:

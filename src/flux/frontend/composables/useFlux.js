@@ -108,6 +108,21 @@ const mockSupportedFormats = {
     video: ['avi', 'gif', 'mkv', 'mov', 'mp4', 'webm'],
     audio: ['mp3', 'wav'],
   },
+  // Which codecs each output can carry, mirroring
+  // ConverterRegistry.supported_output_codecs. Only the containers that can
+  // hold more than one codec appear; the order is the backend's preference
+  // order, so the first entry is the container's default. The real payload
+  // shrinks on a build without these encoders (the shipped gyan build has
+  // libaom-av1, not libsvtav1), and the frontend has to render whatever list
+  // it is given - including a single entry, which hides the picker.
+  // Pinned to the backend by tests/test_formats.py.
+  codecs: {
+    mp4: ['h264', 'vp9', 'av1', 'hevc'],
+    webm: ['vp9', 'av1'],
+    mkv: ['h264', 'vp9', 'av1', 'hevc'],
+    mov: ['h264', 'hevc'],
+    avi: ['h264'],
+  },
   // The video rows of `input` above, listed separately because the mock's
   // matrix builder (just below) has to know which inputs are videos - the
   // real one gets that from the registry. Mirrors

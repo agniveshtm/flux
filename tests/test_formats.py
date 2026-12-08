@@ -31,8 +31,10 @@ from flux.converter import normalize_format
 from flux.services.ffmpeg import (
     AUDIO_OUTPUT_FORMATS,
     VIDEO_INPUT_FORMATS,
+    VIDEO_OUTPUT_CODECS,
     VIDEO_OUTPUT_FORMATS,
     audio_encoder_for,
+    available_video_codecs,
     video_available,
     video_output_available,
 )
@@ -112,6 +114,17 @@ def _js_format_rings() -> dict[str, list[str]]:
     return {
         kind: re.findall(r"['\"]([^'\"]+)['\"]", items)
         for kind, items in re.findall(r"(\w+)\s*:\s*\[([^\]]*)\]", match.group("body"))
+    }
+
+
+def _js_format_codecs() -> dict[str, list[str]]:
+    """Pull mockSupportedFormats' codecs map out of useFlux.js."""
+    source = USE_FLUX.read_text(encoding="utf-8")
+    match = re.search(r"\n\s*codecs\s*:\s*\{(?P<body>[^}]*)\}", source, re.DOTALL)
+    assert match, "mockSupportedFormats.codecs not found in useFlux.js"
+    return {
+        fmt: re.findall(r"['\"]([^'\"]+)['\"]", items)
+        for fmt, items in re.findall(r"(\w+)\s*:\s*\[([^\]]*)\]", match.group("body"))
     }
 
 
@@ -552,6 +565,56 @@ def test_get_supported_formats_carries_the_ring_grouping() -> None:
         assert set(audio_outputs).isdisjoint(rings["video"])
     else:
         assert "audio" not in rings
+
+
+def test_frontend_mock_codecs_match_the_backend_tables() -> None:
+    """The codec picker's dev mock lists the backend's codecs in its order.
+
+    Both sides are contracts: VIDEO_OUTPUT_CODECS is the table, and the
+    -encoders probe only decides which entries survive on a given build. A codec
+    added, removed or reordered in the table has to be mirrored here, or browser
+    dev offers a choice the real app does not - and the mock is read pre-load,
+    so the drift shows up as a picker that changes its mind once the bridge
+    lands.
+    """
+    assert _js_format_codecs() == {
+        fmt: list(table) for fmt, table in VIDEO_OUTPUT_CODECS.items()
+    }
+
+
+def test_get_supported_formats_carries_the_codec_table() -> None:
+    """The codec map rides the same payload as kinds, rings and targets.
+
+    The options bar cannot offer a codec it never receives, and a missing key
+    would silently keep advertising the seeded mock's list on a build whose
+    ffmpeg carries fewer encoders.
+    """
+    payload = FluxAPI().getSupportedFormats()
+    codecs = payload.get("codecs")
+
+    assert codecs is not None, "getSupportedFormats() does not carry codecs"
+    assert codecs == FluxAPI().registry.supported_output_codecs
+
+    # Codecs belong to containers only: an image, an audio target or GIF never
+    # carries one, and the picker keys off exactly that absence.
+    assert set(codecs) <= set(payload["output"])
+    assert set(codecs).isdisjoint(
+        {"jpg", "png", "gif", "webp", "avif", "heic", "ico", "mp3", "wav"}
+    )
+
+    for fmt, names in codecs.items():
+        assert names == available_video_codecs(fmt), (
+            f"{fmt} advertises {names}, the probe says {available_video_codecs(fmt)}"
+        )
+        # The first entry is the container's default codec - what an untouched
+        # picker sends - and an empty list would leave the UI with a picker it
+        # cannot populate.
+        assert names, f"{fmt} advertises no codecs at all"
+
+    if video_available():
+        assert codecs, "a build with video encoders advertises no codecs"
+    else:
+        assert codecs == {}
 
 
 def test_mock_matrix_offers_video_targets_for_gif_inputs() -> None:

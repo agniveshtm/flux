@@ -27,8 +27,8 @@ answer rather than a hint in Non-Goals.
 | 2.0 Foundations | Converter plumbing, capability gating, packaging, licence posture, persistent state | **Done** |
 | 2.1 MP4 only | Video → MP4, still frames, animated GIF, GIF as a video input | **Done** |
 | 2.2 Containers and audio | WebM/MKV/MOV/AVI, MP3/WAV extraction, audio ring | **Done** |
-| 2.3 AV1 | AV1 output on the existing containers | Not started |
-| 2.4 HEVC/H.265 | H.265 output, hardware-oriented | Not started |
+| 2.3 AV1 | AV1 output on the existing containers | **Done** |
+| 2.4 HEVC/H.265 | H.265 output, software path | **Done** (hardware encoders deferred) |
 | Final — PWA | Browser image converter, `/app/` installable build, gated video | Not started |
 
 ## Phase 1.1 — Format support
@@ -181,6 +181,10 @@ Deliberate limits:
 - A container is offered only when **both** halves are available: its video
   encoder *and* the audio codec its muxer is paired with. Advertising WebM
   without `libopus` would promise a file ffmpeg cannot finish.
+- Codec choice is a second, narrower gate inside an offered container:
+  `supported_output_codecs` lists only the codecs this build can encode, so a
+  build without `libx265` still writes MP4 (as H.264) and simply does not offer
+  HEVC. See Phase 2.3/2.4 below.
 - MOV and AVI are desktop deliverables: they are dead ends for browsers, so
   the future PWA must not advertise them as web-playable.
 - WAV inherits the 4 GiB RIFF ceiling (RF64 is not enabled).
@@ -193,23 +197,51 @@ Deliberate limits:
 - Everything remains capability-gated: a build without ffmpeg is image-only,
   and the whole suite still runs with no binary at all.
 
-## Phase 2.3 and 2.4 — Remaining video codecs (not started)
+## Phase 2.3 and 2.4 — AV1 and HEVC as codec choices
 
-The research plan calls this stretch "the format matrix" and leaves its order
-implicit; the split below follows its own numbering, with AV1 before HEVC
-because HEVC's software path is the one the report measures as expensive
-("the better Phase 2.4 story" is hardware encoding). Both add a codec to
-containers the app already writes, so they extend the encoder tables rather
-than the matrix shape.
+A codec is a property of the stream, not of the file: MP4, MKV, MOV and WebM
+all outlive the codec inside them. So neither subphase adds a target to the
+matrix. The container stays the target and the **codec becomes an option
+inside it** — a segmented picker in the options bar, beside Quality — which
+leaves the input→target matrix and the format donut exactly as Phase 2.2 left
+them (DECISIONS 2026-12-08).
 
 | Subphase | Scope | Status |
 | --- | --- | --- |
-| **2.3 — AV1** | AV1 output for MP4 and WebM (`libsvtav1` / `libaom-av1` in the shipped build), CRF from the slider on its own scale, gated per encoder like every other target | Not started |
-| **2.4 — HEVC/H.265** | H.265 output, desktop-oriented and licence-sensitive; the report measured the `libkvazaar` software path at 11.55 s for 10 s of 720p and points at hardware HEVC encoders instead | Not started |
+| **2.3 — AV1** | AV1 in MP4/MKV/WebM. `libsvtav1` preferred where the build carries it, `libaom-av1` in the shipped one (`-crf 30-50 -b:v 0 -row-mt 1 -cpu-used 6`). Slider maps onto AV1's own 30–50 window. | **Done** |
+| **2.4 — HEVC/H.265** | H.265 via `libx265` (`-preset medium -crf 18-30`, `-x265-params log-level=error`) in MP4/MKV/MOV, tagged `hvc1` in the two ISO-BMFF containers so QuickTime will play it. Slider maps onto 18–30. | **Done** |
 
-Neither is in this release: the encoder, muxer and quality tables gain rows,
-the matrix and donut follow automatically, and the same capability gate keeps
-a build without the codec offering fewer formats.
+Which codecs each container offers, in default-preference order (the first
+entry is the container's default, i.e. what an untouched picker sends):
+
+| Container | Codecs | Why this set |
+| --- | --- | --- |
+| MP4 | H.264, VP9, AV1, HEVC | The universal container; carries all four legally. |
+| MKV | H.264, VP9, AV1, HEVC | Matroska carries anything. |
+| MOV | H.264, HEVC | QuickTime has no AV1 decoder. |
+| WebM | VP9, AV1 | The WebM spec's own codec set. |
+| AVI | H.264 | No real-world pairing for anything else. |
+
+Deliberate limits:
+
+- **Software encoders only.** Hardware HEVC (`hevc_nvenc`/`_qsv`/`_amf`) and
+  hardware AV1 are compiled into the shipped build but their availability is a
+  per-machine runtime property, not a build one — gating them would need a real
+  encode probe at startup for a path that cannot be verified on user hardware.
+  The report's "hardware may be the better 2.4 story" stays a future ADR.
+- **AV1 is slow here.** The shipped gyan build has no `libsvtav1`, so AV1 runs
+  through `libaom-av1` at its fastest good-quality speed (6): measured ~5.8 s
+  for 3 s of 720p, against ~2 s for `libx265`. A build carrying `libsvtav1`
+  picks it by preference with no code change.
+- An unavailable codec is an **error, not a fallback**: asking for HEVC in WebM
+  fails with "HEVC is not available for webm in this build" instead of quietly
+  writing H.264, which the user could not detect afterwards.
+- The picker only appears when the pending rows leave a real choice, and a
+  mixed batch offers the **intersection** over its targets — an MP4 + MOV batch
+  offers only H.264 and HEVC.
+- HEVC remains licence-sensitive and desktop-oriented; browsers are
+  hardware-conditional outside Apple platforms, so the future PWA must not
+  advertise it.
 
 ## Final subphase — smartphone PWA (not started)
 
@@ -224,7 +256,6 @@ install instructions rather than an install button. Deployed from `push` to
 
 ## Non-Goals
 
-- **HEVC/H.265 and AV1 outputs** — planned as Phase 2.3/2.4 above, not in this release
 - **Audio formats beyond MP3/WAV** (FLAC, OGG/Opus, M4A) — not in scope yet
 - Cloud/online conversion features — app must work fully offline
 - macOS/Linux installers in v1.0 — Windows only initially

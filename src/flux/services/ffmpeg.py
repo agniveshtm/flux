@@ -22,33 +22,54 @@ from pathlib import Path
 from threading import Event, Thread
 from typing import Callable
 
-# MP4 video encoders, in preference order: the first one the shipped ffmpeg
-# build provides wins. Both land the same "mp4" target in the matrix - which
-# encoder actually runs is a build property, not a frontend one, so swapping
-# the order (or dropping an entry) changes nothing the UI has to know.
+# The codecs each video container can carry, and the encoders that produce
+# each codec - both lists in preference order, where the first one the shipped
+# ffmpeg build provides wins. The containers were always capable of carrying
+# more than the single codec the release shipped; a codec is a property of a
+# stream rather than of a file extension, so Phase 2.3 (AV1) and 2.4 (HEVC)
+# extend *this* table and leave the input->target matrix and the format donut
+# their original shape. What the user picks inside a container is the codec.
 #
-# libx264 is preferred while the maintainer's MP4 target is H.264; the
-# report's patent-safe alternative is libvpx-vp9, which the BtbN LGPL build
-# carries (that build has no libx264 at all, so it selects vp9 by absence).
-MP4_ENCODERS = ("libx264", "libvpx-vp9")
-
-# Per-output video encoder preferences. MKV/MOV/AVI reuse the MP4 table -
-# they are the same H.264-first transcode in a different container - while
-# WebM only accepts VP9. A target is offered only when one of its encoders
-# *and* its audio encoder are present in the -encoders probe, so a build
-# missing libopus simply does not advertise WebM/MKV rather than writing a
-# file ffmpeg refuses to finish.
-VIDEO_OUTPUT_ENCODERS: dict[str, tuple[str, ...]] = {
-    "mp4": MP4_ENCODERS,
-    "webm": ("libvpx-vp9",),
-    "mkv": MP4_ENCODERS,
-    "mov": MP4_ENCODERS,
-    "avi": MP4_ENCODERS,
+# Codec order is the contract twice over: the first codec with an encoder is
+# the container's default (what an untouched UI means, and what every caller
+# that predates codecs gets), and the UI lists the surviving codecs in it.
+#
+# Deliberate omissions: HEVC in AVI (no player pairing in the wild), AV1 in
+# MOV (QuickTime has no decoder), and libopenh264 as an H.264 fallback (it is
+# bitrate-driven, not CRF, so it does not fit the quality-slider contract).
+VIDEO_OUTPUT_CODECS: dict[str, dict[str, tuple[str, ...]]] = {
+    "mp4": {
+        "h264": ("libx264",),
+        "vp9": ("libvpx-vp9",),
+        # libsvtav1 first: same bitstream family, an order of magnitude
+        # faster than libaom, and absent from the shipped build, so the
+        # preference falls through to libaom here and picks svt on a build
+        # that carries it.
+        "av1": ("libsvtav1", "libaom-av1"),
+        "hevc": ("libx265",),
+    },
+    "webm": {
+        "vp9": ("libvpx-vp9",),
+        "av1": ("libsvtav1", "libaom-av1"),
+    },
+    "mkv": {
+        "h264": ("libx264",),
+        "vp9": ("libvpx-vp9",),
+        "av1": ("libsvtav1", "libaom-av1"),
+        "hevc": ("libx265",),
+    },
+    "mov": {
+        "h264": ("libx264",),
+        "hevc": ("libx265",),
+    },
+    "avi": {
+        "h264": ("libx264",),
+    },
 }
 
 # The order the UI (and tests) list video outputs in: the researched matrix's
 # order, not alphabetically sorted registry output.
-VIDEO_OUTPUT_FORMATS: tuple[str, ...] = tuple(VIDEO_OUTPUT_ENCODERS)
+VIDEO_OUTPUT_FORMATS: tuple[str, ...] = tuple(VIDEO_OUTPUT_CODECS)
 
 # Audio codec paired with each video container. WebM/MKV carry Opus (the
 # royalty-free pairing the report recommends); MP4/MOV/AVI keep AAC, the
@@ -274,20 +295,45 @@ def pick_encoder() -> str | None:
 
     Kept as the MP4-shaped default for the image converter's capability gate
     and for callers that predate per-target selection. New code should ask
-    for the encoder of the target it is about to write.
+    for the encoder of the target (and codec) it is about to write.
     """
-    return _pick_encoder(MP4_ENCODERS)
+    return video_encoder_for("mp4")
 
 
-def video_encoder_for(target_format: str) -> str | None:
-    """The encoder a specific video output will use, or None.
+def available_video_codecs(target_format: str) -> list[str]:
+    """The codecs this build can write into one container, in table order.
 
-    A build may carry VP9 without libx264 (the LGPL case); it may also carry
-    neither. Answering per target is what lets each container advertise or
-    vanish independently instead of the whole video family hinging on MP4.
+    The first entry is the container's default codec. An empty list means the
+    container is unknown - a known container always keeps whatever codecs its
+    encoders survived the probe.
     """
-    table = VIDEO_OUTPUT_ENCODERS.get(str(target_format).strip().lower())
-    return _pick_encoder(table) if table else None
+    table = VIDEO_OUTPUT_CODECS.get(str(target_format).strip().lower())
+    if not table:
+        return []
+    return [codec for codec, encoders in table.items() if _pick_encoder(encoders)]
+
+
+def video_encoder_for(target_format: str, codec: str | None = None) -> str | None:
+    """The encoder that will write one codec into one container, or None.
+
+    With no codec the container's *default* codec is chosen - the first entry
+    of its table the build provides - which is what an untouched UI and every
+    pre-codec caller mean. With a codec named, the answer is that codec's
+    encoder or None: a codec neither the build nor the container carries never
+    silently degrades into a different one, because a user who asks for HEVC
+    and receives H.264 has no way to notice.
+    """
+    table = VIDEO_OUTPUT_CODECS.get(str(target_format).strip().lower())
+    if not table:
+        return None
+    if codec is None:
+        for encoders in table.values():
+            picked = _pick_encoder(encoders)
+            if picked is not None:
+                return picked
+        return None
+    encoders = table.get(str(codec).strip().lower())
+    return _pick_encoder(encoders) if encoders else None
 
 
 def audio_encoder_for(target_format: str) -> str | None:
@@ -299,13 +345,15 @@ def audio_encoder_for(target_format: str) -> str | None:
 def video_output_available(target_format: str) -> bool:
     """Whether one video container can be written by this build.
 
-    All three parts matter: the container needs a video encoder, the audio
-    encoder its muxer is paired with, and the muxer itself. Advertising WebM
-    on a build without libopus - or without the webm muxer - would promise a
-    file ffmpeg cannot finish.
+    All three parts matter: the container needs at least one video codec whose
+    encoder is present, the audio encoder its muxer is paired with, and the
+    muxer itself. Advertising WebM on a build without libopus - or without the
+    webm muxer - would promise a file ffmpeg cannot finish. A container that
+    survives this can still lose individual codecs (available_video_codecs);
+    the container is offered, with fewer choices inside it.
     """
     key = str(target_format).strip().lower()
-    if key not in VIDEO_OUTPUT_ENCODERS:
+    if key not in VIDEO_OUTPUT_CODECS:
         return False
     return (
         video_encoder_for(key) is not None
