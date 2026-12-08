@@ -29,7 +29,11 @@ answer rather than a hint in Non-Goals.
 | 2.2 Containers and audio | WebM/MKV/MOV/AVI, MP3/WAV extraction, audio ring | **Done** |
 | 2.3 AV1 | AV1 output on the existing containers | **Done** |
 | 2.4 HEVC/H.265 | H.265 output, software path | **Done** (hardware encoders deferred) |
-| Final — PWA | Browser image converter, `/app/` installable build, gated video | Not started |
+
+The report's sixth subphase — the smartphone PWA — is **out of scope for this
+implementation**. It needs its own build and deploy pipeline and shares nothing
+with the desktop packaging, so it is tracked separately in #42 rather than
+gating a desktop release.
 
 ## Phase 1.1 — Format support
 
@@ -188,7 +192,7 @@ Deliberate limits:
   exists, and VP9 or AV1 on a build that has those instead. See Phase 2.3/2.4
   below.
 - MOV and AVI are desktop deliverables: they are dead ends for browsers, so
-  the future PWA must not advertise them as web-playable.
+  the PWA subphase (#42) must not advertise them as web-playable.
 - WAV inherits the 4 GiB RIFF ceiling (RF64 is not enabled).
 - The AVI index reserve is 64 KiB per stream, not the research table's 16M.
   On ffmpeg 9.0.2 a 16 MiB reserve sits inside each AVI `strl` and pushes the
@@ -246,19 +250,8 @@ Deliberate limits:
   batch offers only the **intersection** of codecs: an MP4 + MOV batch offers
   H.264 and HEVC, plus Default.
 - HEVC remains licence-sensitive and desktop-oriented; browsers are
-  hardware-conditional outside Apple platforms, so the future PWA must not
+  hardware-conditional outside Apple platforms, so the PWA (#42) must not
   advertise it.
-
-## Final subphase — smartphone PWA (not started)
-
-The report's last subphase, independent of the desktop matrix: an installable
-web build served at `/app/` with a service worker, the image converter ported
-to the browser first, and video gated honestly (single-threaded ffmpeg.wasm at
-roughly 0.04× native speed, an input-size cap, a duration estimate, the Screen
-Wake Lock, and a tab reload between large jobs). Files arrive through
-`<input type="file">` and leave through the Web Share API; iOS gets Share-menu
-install instructions rather than an install button. Deployed from `push` to
-`main`. MOV and AVI stay desktop-only there, per the Phase 2.2 note above.
 
 ## Non-Goals
 
