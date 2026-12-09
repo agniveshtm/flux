@@ -75,6 +75,40 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     check('the close button takes focus', open.focusedClose === 'Close settings',
       `focus went to ${open.focusedClose}`);
 
+    // The sheet has to read as a screen, not a dialog that hugged its one
+    // section: a floor width and height keep it from collapsing back to a
+    // popover as sections come and go, and the floor is capped by the viewport
+    // so a small window scrolls its body instead of overflowing the overlay.
+    const sheet = await page.evaluate(`
+      (function(){
+        var box = document.querySelector('.settings-sheet');
+        if (!box) return null;
+        var r = box.getBoundingClientRect();
+        return {
+          width: Math.round(r.width),
+          height: Math.round(r.height),
+          viewport: [window.innerWidth, window.innerHeight],
+          scrolls: box.scrollHeight > 0 && getComputedStyle(
+            box.querySelector('.settings-body')).overflowY === 'auto'
+        };
+      })()
+    `);
+    check(
+      'the settings screen is wide enough to be a screen',
+      !!sheet && sheet.width >= 540,
+      `the sheet is ${sheet ? sheet.width : 'missing'}px wide`
+    );
+    check(
+      'the sheet keeps a floor height instead of hugging its content',
+      !!sheet && sheet.height >= 300,
+      `the sheet is ${sheet ? sheet.height : 'missing'}px tall`
+    );
+    check(
+      'a small window scrolls the body rather than the overlay',
+      !!sheet && sheet.height <= Math.round(sheet.viewport[1] * 0.85) + 1 && sheet.scrolls,
+      `sheet ${sheet ? sheet.height : '?'}px in a ${sheet ? sheet.viewport[1] : '?'}px viewport`
+    );
+
     // aria-modal promises that the background cannot be reached. With no
     // folder chosen the focusable order is [close, Change] (Clear is
     // disabled), so Shift+Tab from the first and Tab from the last must wrap.
