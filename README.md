@@ -18,7 +18,7 @@
 - 📊 **Live progress** — per-row progress bars stream from Python as `flux-progress` events, so conversions never freeze the UI.
 - ⚙️ **Settings screen** — a gear in the header opens a settings screen; the gear turns a quarter turn while it is open. More options will live here.
 - 📁 **Output folder in Settings** — choose where converted files go from the settings screen, then jump there with **Open output folder**.
-- 🌗 **Light / dark theme** — follows the OS until you choose a side, then remembers your choice.
+- 🌗 **System / light / dark theme** — System follows the OS live; Light and Dark are explicit picks the app remembers. Reachable from the header switcher and from Settings.
 - 🔔 **In-app updates** — a bell in the header shows a yellow badge when a newer GitHub release exists; download it with live progress and speed, then restart straight into the new version.
 - 🔒 **Offline-first** — Vue, Tailwind and the Inter font are vendored/committed; there is no CDN and no runtime network call except the update check.
 - 🧩 **Extensible converters** — every format family plugs into a single `BaseConverter` interface (images today).

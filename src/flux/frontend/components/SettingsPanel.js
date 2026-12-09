@@ -9,8 +9,13 @@ window.Flux.SettingsPanel = {
   props: {
     outputDir: { type: String, default: '' },
     error: { type: String, default: '' },
+    // The same pair the header switcher reads: the choice and its result. Both
+    // controls are driven from main.js's single useTheme() call, so neither can
+    // drift from the other.
+    themePreference: { type: String, default: 'system' },
+    theme: { type: String, default: 'light' },
   },
-  emits: ['close', 'pick-output-dir', 'clear-output-dir'],
+  emits: ['close', 'pick-output-dir', 'clear-output-dir', 'set-theme'],
   mounted() {
     // Focus is trapped in the sheet while it is open (aria-modal promises
     // this), and handed back to whatever opened it - the header gear - when
@@ -35,6 +40,23 @@ window.Flux.SettingsPanel = {
     }
     this._previousFocus = null;
   },
+  computed: {
+    themeOptions() {
+      return [
+        { value: 'system', label: 'System' },
+        { value: 'light', label: 'Light' },
+        { value: 'dark', label: 'Dark' },
+      ];
+    },
+    // System alone has a result the label cannot state on its own, so it is
+    // spelled out: "following the system, currently dark".
+    themeHint() {
+      if (this.themePreference === 'system') {
+        return `Following the system — currently ${this.theme}.`;
+      }
+      return `Always ${this.themePreference}.`;
+    },
+  },
   methods: {
     focusables() {
       if (!this.$refs.sheet) return [];
@@ -45,6 +67,31 @@ window.Flux.SettingsPanel = {
           '[tabindex]:not([tabindex="-1"])'
         )
       );
+    },
+    // role="radio" on the theme pills promises the same keyboard contract the
+    // codec picker honours: one tab stop, arrows move the selection.
+    handleThemeKeydown(event) {
+      const forward = ['ArrowRight', 'ArrowDown'];
+      const backward = ['ArrowLeft', 'ArrowUp'];
+      if (!forward.includes(event.key) && !backward.includes(event.key)
+          && event.key !== 'Home' && event.key !== 'End') {
+        return;
+      }
+      event.preventDefault();
+      const group = this.$refs.themeGroup;
+      if (!group) return;
+      const buttons = Array.from(group.querySelectorAll('[role="radio"]'));
+      const index = buttons.indexOf(event.currentTarget);
+      if (index < 0) return;
+      const last = buttons.length - 1;
+      let next;
+      if (event.key === 'Home') next = 0;
+      else if (event.key === 'End') next = last;
+      else if (forward.includes(event.key)) next = index === last ? 0 : index + 1;
+      else next = index === 0 ? last : index - 1;
+      const target = buttons[next];
+      target.focus();
+      this.$emit('set-theme', target.dataset.value);
     },
     onKeydown(event) {
       if (event.key === 'Escape') {
@@ -86,6 +133,34 @@ window.Flux.SettingsPanel = {
           </button>
         </div>
         <div class="settings-body scrollbar-thin">
+          <section class="settings-section">
+            <h3 class="text-sm font-semibold text-fg" id="settings-theme-label">Theme</h3>
+            <p class="text-xs text-muted">{{ themeHint }}</p>
+            <div
+              ref="themeGroup"
+              class="flex items-center gap-1 p-0.5 rounded-lg border border-line self-start"
+              role="radiogroup"
+              aria-labelledby="settings-theme-label"
+            >
+              <button
+                v-for="option in themeOptions"
+                :key="option.value"
+                type="button"
+                role="radio"
+                :aria-checked="option.value === themePreference"
+                :tabindex="option.value === themePreference ? 0 : -1"
+                :data-value="option.value"
+                class="px-2.5 py-1 rounded-md text-xs transition-colors duration-150"
+                :class="option.value === themePreference
+                  ? 'bg-accent text-on-accent font-semibold'
+                  : 'text-muted hover:text-fg'"
+                @click="$emit('set-theme', option.value)"
+                @keydown="handleThemeKeydown"
+              >
+                {{ option.label }}
+              </button>
+            </div>
+          </section>
           <section class="settings-section">
             <h3 class="text-sm font-semibold text-fg">Output folder</h3>
             <p class="text-xs text-muted">Converted files are saved here.</p>

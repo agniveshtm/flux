@@ -492,6 +492,30 @@ runs on a server, or from a checkout where the `../src/` paths resolve.
 - `bg-accent`, `text-on-accent`
 - `focus-ring-accent`
 
+### Theme State
+
+Three states, not two: `system`, `light`, `dark`. `useTheme()` exposes a pair —
+`themePreference` (the *choice*, defaulting to `system` when nothing is stored)
+and `theme` (what it *resolves* to, always light or dark). Keeping them separate
+is what makes "follow the OS" expressible; a single ref conflates the choice
+with its result, and then any stored value silently ends the following.
+
+- **One source of truth.** Both controls — the header switcher (a single button
+  cycling `System → Light → Dark`, showing a monitor/sun/moon for the
+  preference) and the Theme row in Settings (a three-pill `radiogroup`) — read
+  those same two refs from the single `useTheme()` call in `main.js` and emit
+  the same setter. Neither keeps a local copy and nothing is forwarded between
+  them, so they cannot drift.
+- **System is live.** A `prefers-color-scheme` `change` listener re-resolves the
+  theme, but only while the preference is `system`; an explicit Light or Dark
+  ignores OS changes until System is picked again.
+- **Persistence is `localStorage['flux-theme']`, not the backend settings
+  file.** index.html carries an inline copy of the resolution because it has to
+  paint the `dark` class *before* first paint; a backend JSON file cannot be read
+  synchronously there, and losing that would trade a flash of the wrong theme for
+  a tidier store. The two copies are kept in step by `scripts/check-frontend.js`
+  (same key, same "only light/dark are explicit" rule).
+
 ### Typography
 
 - **Font Family**: Inter (bundled locally) with system-ui fallback

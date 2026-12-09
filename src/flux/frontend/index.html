@@ -6,7 +6,10 @@
   <title>Flux - Image Converter</title>
   <link rel="preload" href="./assets/app.css" as="style">
   <link rel="stylesheet" href="./assets/app.css">
-  <!-- Inline theme script to prevent flash of wrong theme -->
+  <!-- Inline theme script to prevent flash of wrong theme.
+       Contract shared with useTheme.js: 'light'/'dark' are explicit choices,
+       'system' (and no value at all) follow the OS. Keep both copies in step;
+       a stored 'system' falls through to the media query below. -->
   <script>
     (function() {
       var STORAGE_KEY = 'flux-theme';

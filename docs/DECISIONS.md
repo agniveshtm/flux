@@ -360,3 +360,34 @@
   `scripts/ui/check-codec.js` pins the picker's appearance rules, the Default
   entry and the radio group's keyboard behaviour.
 
+
+## 2026-12-08 — Theme is a three-state preference, and stays in localStorage
+
+- **Decision:** the theme has three states — `system`, `light`, `dark` — modelled
+  as two values: `themePreference` (the choice, defaulting to `system` when
+  nothing is stored) and `theme` (what it resolves to). Both the header switcher
+  and the Settings row read those refs from the single `useTheme()` call in
+  `main.js`; neither keeps its own copy. Persistence remains
+  `localStorage['flux-theme']`, not the backend settings file.
+- **Alternatives:** keep two states and treat "no stored value" as the implicit
+  third, which is what the app effectively had — it breaks the moment the user
+  picks a side, and the UI cannot show that it is following the OS. A backend
+  `settings.json` for theme, matching the output folder. Separately-owned state
+  in each control, synchronised by events between them.
+- **Why:** a single ref holding the *resolved* theme conflates the choice with
+  its result, so "follow the OS" becomes unrepresentable as soon as anything is
+  stored. Persistence is different from the output folder's on one point that
+  settles it: `index.html` has to paint the `dark` class **synchronously before
+  first paint** to avoid a flash of the wrong theme, and a backend JSON file
+  cannot be read at that moment. `localStorage` can. Two controls sharing one
+  ref beats two controls kept in sync by events: there is no window in which
+  they disagree, and no ordering to get wrong.
+- **Consequence:** `index.html` keeps a second copy of the resolution, so
+  `scripts/check-frontend.js` asserts the two agree on the key and on the
+  "only light/dark are explicit" rule — a drift there paints the wrong theme for
+  a frame and is invisible in a headless run. `scripts/ui/check-theme.js` pins
+  the behaviour with CDP `Emulation.setEmulatedMedia`, including that System
+  follows a mid-session OS change and that an explicit pick ignores it. If theme
+  ever grows a per-machine backend requirement, that has to wait for the first
+  paint to become asynchronous first (e.g. a splash), not the other way round.
+

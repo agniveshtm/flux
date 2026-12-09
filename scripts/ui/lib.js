@@ -110,7 +110,8 @@ function instrumentFrontend() {
   const patched = source.replace(anchor, (all, lead, indent, nl, inner) =>
     `${lead}${indent}window.__flux = { files, bulkTarget, supportedOutputs, ` +
     `handleSelectTarget, showCodecOption, codecChoices, codecValue, ` +
-    `handleCodecChange, showQualityOption, qualityOverride, isConverting };` +
+    `handleCodecChange, showQualityOption, qualityOverride, isConverting, ` +
+    `theme, themePreference, cycleTheme, setThemePreference };` +
     `${nl}${nl}${indent}return {${nl}${inner}theme,`
   );
   fs.writeFileSync(mainPath, patched);
@@ -269,7 +270,10 @@ async function openPage(options = {}) {
     }
   };
 
-  return { evaluate, screenshot, problems, close };
+  // send is the raw CDP channel, for the two things evaluate cannot do:
+  // Emulation.setEmulatedMedia (flip prefers-color-scheme at runtime) and
+  // anything else that has to reach the browser rather than the page.
+  return { evaluate, screenshot, problems, close, send };
 }
 
 function getJSON(port, pathname) {
