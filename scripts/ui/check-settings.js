@@ -75,6 +75,100 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     check('the close button takes focus', open.focusedClose === 'Close settings',
       `focus went to ${open.focusedClose}`);
 
+    // The sheet has to read as a screen, not a dialog that hugged its one
+    // section: a floor width and height keep it from collapsing back to a
+    // popover as sections come and go.
+    const sheet = await page.evaluate(`
+      (function(){
+        var box = document.querySelector('.settings-sheet');
+        if (!box) return null;
+        var r = box.getBoundingClientRect();
+        return {
+          width: Math.round(r.width),
+          height: Math.round(r.height)
+        };
+      })()
+    `);
+    check(
+      'the settings screen is wide enough to be a screen',
+      !!sheet && sheet.width >= 540,
+      `the sheet is ${sheet ? sheet.width : 'missing'}px wide`
+    );
+    check(
+      'the sheet keeps a floor height instead of hugging its content',
+      !!sheet && sheet.height >= 300,
+      `the sheet is ${sheet ? sheet.height : 'missing'}px tall`
+    );
+
+    // What happens in a *small* window is a claim about a viewport this page
+    // does not have, so shrink to the app's minimum (640x400 in main.py) and
+    // measure there. And a body can only be called the scroll container if
+    // scrollTop actually moves: `overflow-y: auto` is a declaration, not
+    // evidence, and the real content is too short to overflow at any size.
+    await page.send('Emulation.setDeviceMetricsOverride', {
+      width: 640,
+      height: 400,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    await sleep(350);
+    const small = await page.evaluate(`
+      (function(){
+        var box = document.querySelector('.settings-sheet');
+        var body = document.querySelector('.settings-body');
+        if (!box || !body) return null;
+        var r = box.getBoundingClientRect();
+        var filler = [];
+        for (var i = 0; i < 6; i++) {
+          var block = document.createElement('div');
+          block.style.height = '120px';
+          body.appendChild(block);
+          filler.push(block);
+        }
+        body.scrollTop = 0;
+        var scrollable = body.scrollHeight > body.clientHeight + 1;
+        body.scrollTop = body.scrollHeight;
+        // scrollTop moves on an overflow:hidden container too - it stays
+        // programmatically scrollable - so the movement alone does not prove
+        // the body is the *visible* scroll container. The computed overflow
+        // plus the movement together do.
+        var scrolled = body.scrollTop > 0;
+        var overflowY = getComputedStyle(body).overflowY;
+        var result = {
+          width: Math.round(r.width),
+          height: Math.round(r.height),
+          viewport: [window.innerWidth, window.innerHeight],
+          insideWidth: r.left >= 0 && r.right <= window.innerWidth + 1,
+          insideHeight: r.top >= 0 && r.bottom <= window.innerHeight + 1,
+          scrollable: scrollable,
+          scrolled: scrolled,
+          overflowY: overflowY,
+          sheetScrolled: document.querySelector('.settings-overlay').scrollTop
+        };
+        filler.forEach(function(node) { node.remove(); });
+        body.scrollTop = 0;
+        return result;
+      })()
+    `);
+    check(
+      'the sheet fits inside a minimum-size window',
+      !!small && small.insideWidth && small.insideHeight
+        && small.height <= Math.round(small.viewport[1] * 0.85) + 1,
+      `sheet ${small ? small.width + 'x' + small.height : '?'} in `
+        + `${small ? small.viewport.join('x') : '?'}, inside=`
+        + `${small ? small.insideWidth + '/' + small.insideHeight : '?'}`
+    );
+    check(
+      'the body is the scroll container when its content overflows',
+      !!small && small.scrollable && small.scrolled
+        && ['auto', 'scroll'].includes(small.overflowY)
+        && small.sheetScrolled === 0,
+      `scrollable=${small && small.scrollable}, scrollTop moved=${small && small.scrolled}, `
+        + `overflow-y=${small && small.overflowY}, overlay scrolled=${small && small.sheetScrolled}`
+    );
+    await page.send('Emulation.clearDeviceMetricsOverride');
+    await sleep(250);
+
     // aria-modal promises that the background cannot be reached. With no
     // folder chosen the focusable order is [close, Change] (Clear is
     // disabled), so Shift+Tab from the first and Tab from the last must wrap.

@@ -1196,6 +1196,10 @@ video {
   gap: 1.25rem;
 }
 
+.self-start {
+  align-self: flex-start;
+}
+
 .overflow-hidden {
   overflow: hidden;
 }
@@ -1298,6 +1302,11 @@ video {
 .px-2 {
   padding-left: 0.5rem;
   padding-right: 0.5rem;
+}
+
+.px-2\.5 {
+  padding-left: 0.625rem;
+  padding-right: 0.625rem;
 }
 
 .px-3 {
@@ -2228,8 +2237,13 @@ body {
 .settings-sheet {
   display: flex;
   flex-direction: column;
-  width: min(100%, 480px);
-  max-height: min(80vh, 520px);
+  /* Wide enough to read as a screen rather than a dialog, and a floor height
+     so the sheet does not shrink to its one section and look like a popover
+     over the converter. The floor is capped by the viewport so a small window
+     keeps the body scrollable instead of overflowing the overlay. */
+  width: min(100%, 560px);
+  min-height: min(320px, 80vh);
+  max-height: min(85vh, 600px);
   overflow: hidden;
   background-color: var(--color-surface);
   border: 1px solid var(--color-border);
@@ -2277,7 +2291,7 @@ body {
   display: flex;
   flex-direction: column;
   gap: 1.25rem;
-  padding: 1.25rem;
+  padding: 1.5rem;
   overflow-y: auto;
 }
 

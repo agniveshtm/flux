@@ -247,6 +247,48 @@ function checkDefaultTarget() {
   if (bad === 0) ok('no input preselects avif when another target exists');
 }
 
+function checkThemeContract() {
+  // The theme exists twice: once in useTheme.js for the running app, and once
+  // inline in index.html because it has to run *before* first paint to avoid a
+  // flash. Nothing makes them agree except this check, and the failure is
+  // invisible in a headless run - a stored 'system' read as unknown by the
+  // inline copy would paint the wrong theme for a frame.
+  const html = fs.readFileSync(INDEX_PATH, 'utf8');
+  const source = fs.readFileSync(path.join(FRONTEND, 'composables', 'useTheme.js'), 'utf8');
+
+  const appKey = source.match(/const STORAGE_KEY = '([^']+)'/);
+  const inlineKey = html.match(/var STORAGE_KEY = '([^']+)'/);
+  if (!appKey || !inlineKey) {
+    fail('theme storage key', 'could not find STORAGE_KEY in useTheme.js and index.html');
+    return;
+  }
+  if (appKey[1] !== inlineKey[1]) {
+    fail(
+      'index.html theme key',
+      `index.html reads '${inlineKey[1]}' but useTheme.js writes '${appKey[1]}'`
+    );
+    return;
+  }
+
+  // Both copies must treat only light/dark as explicit choices, so 'system' -
+  // and an absent value - fall through to prefers-color-scheme.
+  const appFallsThrough = source.includes(
+    "normalizePreference(localStorage.getItem(STORAGE_KEY)) || 'system'"
+  );
+  const inlineFallsThrough = html.includes(
+    "(stored === 'light' || stored === 'dark') ? stored : (prefersDark ? 'dark' : 'light')"
+  );
+  if (!appFallsThrough || !inlineFallsThrough) {
+    fail(
+      'theme system fallback',
+      "useTheme.js and the inline script must both resolve 'system' (and no value) to the media query"
+    );
+    return;
+  }
+
+  ok("index.html's pre-paint theme agrees with useTheme.js");
+}
+
 function main() {
   // Browser-ish globals for executing the frontend scripts in plain Node.
   // useFlux.js registers a pywebviewready listener and arms a 3s readiness
@@ -296,6 +338,7 @@ function main() {
   }
 
   checkIndexWiring();
+  checkThemeContract();
   checkDefaultTarget();
 
   if (failures > 0) {

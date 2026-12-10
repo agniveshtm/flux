@@ -11,7 +11,14 @@ window.Flux.AppHeader = {
     UpdateBell: window.Flux.UpdateBell,
   },
   props: {
+    // What the user chose ('system' | 'light' | 'dark') and what it resolves
+    // to ('light' | 'dark'). The switcher shows the preference and labels the
+    // result, so the third state is visible rather than implied.
     theme: {
+      type: String,
+      required: true,
+    },
+    themePreference: {
       type: String,
       required: true,
     },
@@ -28,7 +35,7 @@ window.Flux.AppHeader = {
   },
   emits: [
     'open-settings',
-    'toggle-theme',
+    'cycle-theme',
     'update-check',
     'update-download',
     'update-install',
@@ -63,7 +70,8 @@ window.Flux.AppHeader = {
         />
         <ThemeToggle
           :theme="theme"
-          @toggle="$emit('toggle-theme')"
+          :preference="themePreference"
+          @cycle="$emit('cycle-theme')"
         />
       </div>
     </header>

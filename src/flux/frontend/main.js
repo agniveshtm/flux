@@ -144,7 +144,10 @@ const App = {
   name: 'FluxApp',
   components,
   setup() {
-    const { theme, toggleTheme, cleanup: cleanupTheme } = window.Flux.useTheme();
+    // One useTheme() call for the whole app: the header switcher and the
+    // Settings row both read this pair and both call this setter, so they
+    // cannot drift apart - nothing is forwarded between the two controls.
+    const { theme, themePreference, cycleTheme, setThemePreference, cleanup: cleanupTheme } = window.Flux.useTheme();
     const { convert, getProgress, getSupportedFormats, fallbackFormats, pickFiles, pickOutputDir, openOutputDir, onDroppedPaths, getFilePreview, isNative, normalizeDirPath, checkForUpdate, downloadUpdate, installUpdate, onUpdateProgress, getSettings, setOutputDir } = window.Flux.useFlux();
 
     const files = ref([]);
@@ -1097,7 +1100,9 @@ const App = {
 
     return {
       theme,
-      toggleTheme,
+      themePreference,
+      cycleTheme,
+      setThemePreference,
       files,
       supportedFormats,
       // The raw list of formats the backend can write, kept separate from
@@ -1167,6 +1172,7 @@ const App = {
     <div class="flex flex-col h-screen bg-bg text-fg">
       <AppHeader
         :theme="theme"
+        :theme-preference="themePreference"
         :update="updateInfo"
         :update-badge="showUpdateBadge"
         :update-state="updateState"
@@ -1178,7 +1184,7 @@ const App = {
         :is-native="isNative"
         :settings-open="settingsOpen"
         @open-settings="toggleSettings"
-        @toggle-theme="toggleTheme"
+        @cycle-theme="cycleTheme"
         @update-check="handleUpdateCheck"
         @update-download="handleUpdateDownload"
         @update-install="handleUpdateInstall"
@@ -1245,6 +1251,9 @@ const App = {
         v-if="settingsOpen"
         :output-dir="outputDir"
         :error="outputDirError"
+        :theme-preference="themePreference"
+        :theme="theme"
+        @set-theme="setThemePreference"
         @close="toggleSettings"
         @pick-output-dir="handlePickOutputDir"
         @clear-output-dir="handleClearOutputDir"
