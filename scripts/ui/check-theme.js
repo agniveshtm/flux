@@ -217,13 +217,62 @@ const clickSettingsTheme = async (page, label) => {
       state.settingsSelected === 'System',
       `Settings selected ${JSON.stringify(state.settingsSelected)}`);
 
-    // 10. A reload keeps the choice, and the pre-paint script paints it before
-    //     the app mounts - which is the whole reason theme lives in
+    // 10. A reload keeps the choice, and the *inline* script paints it before
+    //     any app code runs - which is the whole reason theme lives in
     //     localStorage rather than the backend settings file.
+    //
+    //     Checking the class after the page settles proves nothing: useTheme()
+    //     applies the same class on mount, so it would pass even with the
+    //     inline script deleted. Instead this probes the class writes
+    //     themselves - patched in before any page script runs - and asserts the
+    //     dark class arrived while `window.Flux` was still undefined, i.e. from
+    //     <head>, and that nothing had to correct it afterwards.
     await clickSettingsTheme(page, 'Dark');
     await sleep(300);
     await setPrefersDark(page, false);
     await sleep(300);
+    await page.send('Page.addScriptToEvaluateOnNewDocument', {
+      source: `
+        (function(){
+          var probe = { adds: [], removes: [], toggles: [] };
+          window.__early = probe;
+          var proto = DOMTokenList.prototype;
+          var isRoot = function(list) {
+            return document.documentElement && list === document.documentElement.classList;
+          };
+          var record = function(kind, name, extra) {
+            if (name !== 'dark') return;
+            probe[kind].push(Object.assign({
+              fluxLoaded: typeof window.Flux !== 'undefined'
+            }, extra || {}));
+          };
+          var add = proto.add;
+          proto.add = function() {
+            if (isRoot(this)) {
+              for (var i = 0; i < arguments.length; i++) record('adds', arguments[i]);
+            }
+            return add.apply(this, arguments);
+          };
+          var remove = proto.remove;
+          proto.remove = function() {
+            if (isRoot(this)) {
+              for (var i = 0; i < arguments.length; i++) record('removes', arguments[i]);
+            }
+            return remove.apply(this, arguments);
+          };
+          var toggle = proto.toggle;
+          proto.toggle = function(name, force) {
+            if (isRoot(this)) {
+              record('toggles', name, {
+                force: force === undefined ? null : !!force,
+                wasDark: this.contains('dark')
+              });
+            }
+            return toggle.apply(this, arguments);
+          };
+        })();
+      `,
+    });
     try {
       await page.evaluate('location.reload()');
     } catch (error) {
@@ -231,12 +280,23 @@ const clickSettingsTheme = async (page, label) => {
     }
     await sleep(1800);
     state = await readState(page);
+    const early = await page.evaluate('JSON.stringify(window.__early || null)').then(
+      (raw) => (raw ? JSON.parse(raw) : null)
+    );
+
     check('an explicit pick survives a reload',
       state.preference === 'dark' && state.stored === 'dark' && state.dark === true,
       `preference=${state.preference}, stored=${state.stored}, dark=${state.dark}`);
-    check('the pre-paint script painted it before mount, not after',
-      state.dark === true,
-      'the document was not dark on load');
+    check('the probe observed the document at all',
+      !!early && Array.isArray(early.adds),
+      `window.__early was ${JSON.stringify(early)}`);
+    check('the inline pre-paint script painted dark, before any app code loaded',
+      !!early && early.adds.length > 0 && early.adds[0].fluxLoaded === false,
+      `adds=${JSON.stringify(early && early.adds)}`);
+    check('and nothing had to correct it afterwards',
+      !!early && early.removes.length === 0
+        && early.toggles.every((entry) => !(entry.force === true && entry.wasDark === false)),
+      `removes=${JSON.stringify(early && early.removes)}, toggles=${JSON.stringify(early && early.toggles)}`);
   } finally {
     page.close();
   }
