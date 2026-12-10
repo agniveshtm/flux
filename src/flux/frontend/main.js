@@ -74,7 +74,7 @@ const CODEC_LABELS = {
 // order alone, never by the backend's alphabetical one.
 const TARGET_PREFERENCE = [
   'mp4', 'webm', 'mkv', 'mov', 'avi',
-  'mp3', 'wav',
+  'mp3', 'wav', 'aiff', 'opus',
   'jpg', 'png', 'webp', 'ico', 'gif', 'heic', 'avif',
 ];
 

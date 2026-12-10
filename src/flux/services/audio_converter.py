@@ -1,8 +1,9 @@
-"""FFmpegAudioConverter: audio extraction from video inputs (MP3, WAV).
+"""FFmpegAudioConverter: audio extraction from video inputs.
 
 The audio half of the video matrix. It reads exactly the containers the
 video converter reads (never a still - a photo has no audio stream to
-extract) and writes MP3 or WAV through the same shared ffmpeg pump.
+extract) and writes MP3, WAV, AIFF or Opus through the same shared ffmpeg
+pump.
 
 Keeping this a separate converter, rather than extra outputs on
 FFmpegVideoConverter, is what gives the format donut an honest ``audio``
@@ -17,9 +18,15 @@ The researched commands (research/phase2-video-mobile/REPORT.md, Part 1):
   ``-id3v2_version 0`` for a clean, player-friendly file.
 * WAV - ``-vn -c:a pcm_s16le`` (uncompressed, so the quality slider does
   not apply).
+* AIFF - ``-vn -c:a pcm_s16be``, the same uncompressed PCM as WAV with
+  big-endian samples. The slider does not apply.
+* Opus - ``-vn -c:a libopus -b:a {64..192}k`` in a `.opus` (Ogg Opus) file.
+  Unlike MP3 this takes a bitrate, so the slider maps to one directly.
 
-Both are capability-gated on the encoder being present in the -encoders
-probe, exactly like the video outputs.
+All four are capability-gated on the encoder being present in the -encoders
+probe *and* the target's muxer being in the -muxers probe, exactly like the
+video outputs - a build carrying libopus but no Ogg Opus muxer does not
+offer `.opus` rather than promising a file ffmpeg cannot finish.
 """
 
 from __future__ import annotations
@@ -55,6 +62,11 @@ OUTPUT_FORMATS = AUDIO_OUTPUT_FORMATS
 # soundtrack would be the wrong default.
 MP3_DEFAULT_QUALITY = 2
 
+# libopus takes a target bitrate rather than a quality index, so 128k - the
+# value the video path already pairs with Opus - is the untouched default and
+# the middle of the 64-192k window opus_bitrate() maps the slider onto.
+OPUS_DEFAULT_BITRATE = 128
+
 
 def mp3_quality(quality: int | None) -> int:
     """Slider value -> libmp3lame ``-q:a`` on its 0-9 scale.
@@ -65,6 +77,20 @@ def mp3_quality(quality: int | None) -> int:
     if quality is None:
         return MP3_DEFAULT_QUALITY
     return 9 - (clamp_quality(quality) * 9) // 100
+
+
+def opus_bitrate(quality: int | None) -> int:
+    """Slider value -> libopus ``-b:a`` in kbit/s, on the 64-192k window.
+
+    A different unit from libmp3lame's -q:a: Opus takes a target bitrate, so
+    the same slider has to reach a number the encoder understands rather than
+    a quality index. Unset lands on 128k, the pairing the video path already
+    writes and the middle of this window, so "Default" and "halfway" are the
+    same request.
+    """
+    if quality is None:
+        return OPUS_DEFAULT_BITRATE
+    return 64 + (clamp_quality(quality) * 128) // 100
 
 
 def audio_encode_args(target_format: str, quality: int | None) -> list[str]:
@@ -80,6 +106,12 @@ def audio_encode_args(target_format: str, quality: int | None) -> list[str]:
         ]
     if target_format == "wav":
         return ["-c:a", "pcm_s16le"]
+    if target_format == "aiff":
+        # Same uncompressed PCM as WAV with the endianness swapped, so the
+        # quality slider does not apply here either.
+        return ["-c:a", "pcm_s16be"]
+    if target_format == "opus":
+        return ["-c:a", "libopus", "-b:a", f"{opus_bitrate(quality)}k"]
     raise UnsupportedFormatError(f"No audio encode arguments for format: {target_format}")
 
 

@@ -331,3 +331,9 @@ through as literals. Tested in Git Bash - curl receives exactly two arguments.
 
 - Two things the write-up pins down rather than leaves to implementation: Opus needs a **second quality mapping** because libopus takes `-b:a` bitrate while libmp3lame takes `-q:a` 0–9, and AIFF ignores the slider at all (uncompressed, like WAV). And this is **outputs only** — the audio converter still reads video containers, so `.mp3 → .opus` stays out of scope, with widening audio *inputs* recorded as its own open decision.
 
+- Phase 2.5 shipped. `AUDIO_OUTPUT_ENCODERS` gains `aiff: pcm_s16be` and `opus: libopus`, with `aiff`/`opus` in the muxer table — the latter being the name that matters, since `.opus` is Ogg Opus and ffmpeg's muxer is `opus`, not `ogg`. `opus_bitrate()` joins `mp3_quality()`: slider 0–100 onto 64k–192k with the untouched default at 128k, which is both the middle of that window and the bitrate the video path already pairs with Opus, so "Default" and "halfway" stay the same request. AIFF passes no quality flag at all.
+
+- Verified end to end through `FluxAPI.convert` with the real sidecar: MP3 46 kb/s, WAV `pcm_s16le` 705 kb/s, AIFF `pcm_s16be` 705 kb/s, Opus 48 kHz — and the slider demonstrably moves Opus (9.5 KB at quality 0, 27.5 KB at 100). Every output is audio-only, which is what `-vn` is there for. `tests/test_vendor_ffmpeg.py` now pins `pcm_s16be` alongside the other shipped encoders, and its parametrised audio test covers all four targets rather than two.
+
+- Parity followed the usual contract: the `useFlux.js` mock's outputs/kinds/rings, `TARGET_PREFERENCE` in `main.js` (a missing entry silences the preselect), and `check-donut.js`, which had `['MP3', 'WAV']` hardcoded and now asserts the four-slice ring. No `window.py` change was needed — the native picker lists *inputs*, and these are outputs. pytest 226 → 232.
+

@@ -29,6 +29,7 @@ from flux.services.audio_converter import (
     FFmpegAudioConverter,
     audio_encode_args,
     mp3_quality,
+    opus_bitrate,
 )
 from flux.services.ffmpeg import (
     AUDIO_OUTPUT_FORMATS,
@@ -44,6 +45,8 @@ _ENCODERS_AUDIO = (
     " A....D aac                  AAC (Advanced Audio Coding)\n"
     " A....D libmp3lame           libmp3lame MP3\n"
     " A....D pcm_s16le            PCM signed 16-bit little-endian\n"
+    " A....D pcm_s16be            PCM signed 16-bit big-endian\n"
+    " A....D libopus              libopus Opus\n"
 )
 _ENCODERS_NO_MP3 = (
     "Encoders:\n"
@@ -61,6 +64,8 @@ _MUXERS_ALL = (
     "  E  webm             WebM\n"
     "  E  mp3              MP3 (MPEG audio layer 3)\n"
     "  E  wav              WAV / WAVE (Waveform Audio)\n"
+    "  E  aiff             Audio IFF\n"
+    "  E  opus             Ogg Opus\n"
 )
 
 _FAKE_FFMPEG = '''\
@@ -185,6 +190,21 @@ def test_mp3_quality_maps_the_slider_window() -> None:
     assert mp3_quality("fast") == 5
 
 
+def test_opus_bitrate_maps_the_slider_onto_its_own_window() -> None:
+    # A different unit from -q:a, because libopus takes a target bitrate. The
+    # window is 64-192k and the untouched default sits at its middle (128k),
+    # which is also the bitrate the video path pairs with Opus - so "Default"
+    # and "parked at 50" are the same request.
+    assert opus_bitrate(None) == 128
+    assert opus_bitrate(0) == 64
+    assert opus_bitrate(50) == 128
+    assert opus_bitrate(100) == 192
+    # Nonsense clamps rather than escaping the window.
+    assert opus_bitrate(-20) == 64
+    assert opus_bitrate(500) == 192
+    assert opus_bitrate("fast") == 128
+
+
 def test_audio_encode_args_are_per_target() -> None:
     mp3 = audio_encode_args("mp3", 100)
     assert mp3[mp3.index("-c:a") + 1] == "libmp3lame"
@@ -195,6 +215,20 @@ def test_audio_encode_args_are_per_target() -> None:
     wav = audio_encode_args("wav", 100)
     assert wav == ["-c:a", "pcm_s16le"]
     assert "-q:a" not in wav, "WAV is uncompressed; quality must not apply"
+
+    # AIFF is the same uncompressed PCM with big-endian samples, so the slider
+    # must be ignored here too - passing -q:a would make ffmpeg invent a VBR
+    # mode for a stream that has none.
+    aiff = audio_encode_args("aiff", 100)
+    assert aiff == ["-c:a", "pcm_s16be"]
+    assert "-q:a" not in aiff and "-b:a" not in aiff
+
+    # Opus takes a bitrate, not a quality index.
+    opus = audio_encode_args("opus", 100)
+    assert opus[opus.index("-c:a") + 1] == "libopus"
+    assert opus[opus.index("-b:a") + 1] == "192k"
+    assert "-q:a" not in opus
+    assert audio_encode_args("opus", None)[audio_encode_args("opus", None).index("-b:a") + 1] == "128k"
 
     with pytest.raises(UnsupportedFormatError):
         audio_encode_args("flac", None)
@@ -284,7 +318,42 @@ def test_audio_targets_are_gated_on_the_muxer_too(
     assert audio_encoder_for("mp3") == "libmp3lame"
     assert audio_output_available("mp3") is False
     assert audio_output_available("wav") is True
-    assert FFmpegAudioConverter().supported_output_formats == ["wav"]
+    # The other targets are untouched by mp3's muxer disappearing.
+    assert FFmpegAudioConverter().supported_output_formats == ["wav", "aiff", "opus"]
+
+
+def test_opus_is_gated_on_its_own_muxer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """libopus without the Ogg Opus muxer hides `.opus`, and only that.
+
+    `.opus` is Ogg Opus, whose muxer ffmpeg calls "opus" - not "ogg". Getting
+    that name wrong would offer a target ffmpeg cannot finish, which is the
+    whole reason the audio gates check the muxer and not just the encoder.
+    """
+    script = tmp_path / "fake_ffmpeg.py"
+    script.write_text(_FAKE_FFMPEG, encoding="utf-8")
+    if sys.platform == "win32":
+        launcher = tmp_path / "ffmpeg.cmd"
+        launcher.write_text(
+            f'@echo off\r\n"{sys.executable}" "{script}" %*\r\n', encoding="utf-8"
+        )
+    else:
+        launcher = tmp_path / "ffmpeg"
+        launcher.write_text(
+            f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n', encoding="utf-8"
+        )
+        launcher.chmod(0o755)
+    monkeypatch.setattr(ffmpeg_module, "locate_ffmpeg", lambda: launcher)
+
+    muxers_without_opus = _MUXERS_ALL.replace("  E  opus             Ogg Opus\n", "")
+    monkeypatch.setenv("FAKE_ENCODERS", _ENCODERS_AUDIO)
+    monkeypatch.setenv("FAKE_MUXERS", muxers_without_opus)
+    ffmpeg_module.reset_probe_cache()
+
+    assert audio_encoder_for("opus") == "libopus"
+    assert audio_output_available("opus") is False
+    assert FFmpegAudioConverter().supported_output_formats == ["mp3", "wav", "aiff"]
 
 
 def test_convert_refuses_targets_it_cannot_write(
@@ -398,6 +467,55 @@ def test_wav_command_drops_the_quality_flags(
     assert "-write_xing" not in argv
     assert "-id3v2_version" not in argv
     assert argv[-1] == str(outdir / "clip.wav")
+
+
+@pytest.mark.parametrize(
+    ("target", "encoder", "flags", "absent"),
+    [
+        ("aiff", "pcm_s16be", {}, ("-q:a", "-b:a")),
+        ("opus", "libopus", {"-b:a": "192k"}, ("-q:a", "-write_xing")),
+    ],
+)
+def test_the_new_audio_targets_reach_the_command_line(
+    fake_ffmpeg: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    target: str,
+    encoder: str,
+    flags: dict[str, str],
+    absent: tuple[str, ...],
+) -> None:
+    """AIFF and Opus, checked against the argv a real process receives.
+
+    The tables are the contract; this is where they reach a process. AIFF must
+    not see a quality flag at all, and Opus must carry the bitrate the slider
+    mapped to - a `-q:a` here would be silently ignored by libopus.
+    """
+    argv_file = tmp_path / "argv.txt"
+    monkeypatch.setenv("FAKE_ARGV_FILE", str(argv_file))
+    clip = _make_clip(tmp_path, "clip.mkv")
+    outdir = tmp_path / "out"
+    outdir.mkdir()
+
+    result = _convert(
+        FFmpegAudioConverter(),
+        [str(clip)],
+        outdir,
+        target_format=target,
+        options={"quality": 100},
+    )
+
+    assert not result.errors, result.errors
+    argv = argv_file.read_text(encoding="utf-8").splitlines()
+
+    assert "-vn" in argv, argv
+    assert argv[argv.index("-c:a") + 1] == encoder
+    for flag, value in flags.items():
+        assert argv[argv.index(flag) + 1] == value, f"{flag} in {argv}"
+    for flag in absent:
+        assert flag not in argv, f"unexpected {flag} in {argv}"
+    assert argv[argv.index("-i") + 1] == str(clip)
+    assert argv[-1] == str(outdir / f"clip.{target}")
 
 
 def test_failed_encode_surfaces_the_diagnostic_line(

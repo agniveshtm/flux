@@ -83,13 +83,17 @@ VIDEO_AUDIO_ENCODERS: dict[str, tuple[str, ...]] = {
     "avi": ("aac",),
 }
 
-# Audio-extraction targets and their encoders, in preference order. WAV is
-# uncompressed PCM (lossless, so the quality slider does not apply); MP3 is
-# libmp3lame. Each target is offered only when its encoder is actually in
-# the build.
+# Audio-extraction targets and their encoders, in preference order. WAV and
+# AIFF are uncompressed PCM (lossless, so the quality slider does not apply);
+# MP3 is libmp3lame and Opus is libopus. Each target is offered only when its
+# encoder is actually in the build.
 AUDIO_OUTPUT_ENCODERS: dict[str, tuple[str, ...]] = {
     "mp3": ("libmp3lame",),
     "wav": ("pcm_s16le",),
+    # Big-endian PCM: AIFF is the Apple counterpart of WAV, and its sample
+    # format is the difference.
+    "aiff": ("pcm_s16be",),
+    "opus": ("libopus",),
 }
 
 AUDIO_OUTPUT_FORMATS: tuple[str, ...] = tuple(AUDIO_OUTPUT_ENCODERS)
@@ -110,6 +114,10 @@ VIDEO_OUTPUT_MUXERS: dict[str, str] = {
 AUDIO_OUTPUT_MUXERS: dict[str, str] = {
     "mp3": "mp3",
     "wav": "wav",
+    "aiff": "aiff",
+    # `.opus` is Ogg Opus, whose muxer ffmpeg calls "opus" - not "ogg", which
+    # writes a `.ogg` file and would misname the output.
+    "opus": "opus",
 }
 
 # Container suffixes ffmpeg decodes. These are converter *input* formats -

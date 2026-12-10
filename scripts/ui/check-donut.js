@@ -105,7 +105,7 @@ const { check, finish, instrumentFrontend, openPage } = require('./lib');
     check('the video ring says so', video.caption === 'Video',
       `the caption reads "${video.caption}"`);
 
-    // Then the audio ring (MP3/WAV extraction).
+    // Then the audio ring (MP3/WAV/AIFF/Opus extraction).
     await page.evaluate(
       "document.querySelector('.format-donut').parentElement.querySelector('button').click()"
     );
@@ -113,8 +113,8 @@ const { check, finish, instrumentFrontend, openPage } = require('./lib');
     const audio = await page.evaluate(state);
     check('the centre cycles to the audio ring', audio.centre === 'AUD',
       `the centre reads "${audio.centre}"`);
-    check('the audio ring shows MP3 and WAV',
-      JSON.stringify(audio.labels) === JSON.stringify(['MP3', 'WAV']),
+    check('the audio ring shows every audio target',
+      JSON.stringify(audio.labels) === JSON.stringify(['AIFF', 'MP3', 'OPUS', 'WAV']),
       `the audio ring shows ${JSON.stringify(audio.labels)}`);
     check('the audio ring draws slices, not a placeholder circle', audio.placeholder === 0,
       `${audio.placeholder} placeholder circles`);
