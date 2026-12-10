@@ -36,10 +36,15 @@ Object.entries(components).forEach(([name, component]) => {
 // worth showing; a target not listed here ignores a quality option.
 // MP4 is quality-driven too - its encoder maps the slider onto CRF (see
 // x264_crf/vp9_crf in flux/services/video_converter.py).
+// WAV and AIFF are absent on purpose: uncompressed PCM has no bitrate to set,
+// which is the same reason the backend ignores a quality option for them.
+// Opus is present for the mirror-image reason - its slider maps onto a bitrate
+// (opus_bitrate in flux/services/audio_converter.py), so without it an
+// Opus-only batch would show no slider and always write the 128k default.
 const LOSSY_TARGETS = new Set([
   'jpg', 'webp', 'avif', 'heic',
   'mp4', 'webm', 'mkv', 'mov', 'avi',
-  'mp3',
+  'mp3', 'opus',
 ]);
 
 // Codec labels. The keys are the backend's codec names (the registry reports

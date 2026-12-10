@@ -229,6 +229,42 @@ const { check, finish, instrumentFrontend, openPage } = require('./lib');
       (await pills()) === null,
       'the picker rendered for an MP3 target');
 
+    // 6b. The quality slider follows the same rule one level up, and it is the
+    //     one place an audio target can lose its only control. Opus takes a
+    //     bitrate, so its slider is worth showing; WAV and AIFF are uncompressed
+    //     and have nothing to set.
+    const sliderVisible = async () => page.evaluate(`
+      (function(){
+        var slider = document.querySelector('#flux-quality');
+        return {
+          rendered: !!slider,
+          enabled: slider ? !slider.disabled : false,
+          shown: window.__flux.showQualityOption.value
+        };
+      })()
+    `);
+
+    await setRows([{ name: 'a.mkv', type: 'video/x-matroska', target: 'opus' }]);
+    await settle(400);
+    const opus = await sliderVisible();
+    check('an Opus-only batch shows the quality slider',
+      opus.rendered && opus.shown,
+      `slider rendered=${opus.rendered}, shown=${opus.shown}`);
+
+    await setRows([{ name: 'a.mkv', type: 'video/x-matroska', target: 'aiff' }]);
+    await settle(400);
+    const aiff = await sliderVisible();
+    check('an AIFF-only batch hides the quality slider',
+      !aiff.rendered && !aiff.shown,
+      `slider rendered=${aiff.rendered}, shown=${aiff.shown}`);
+
+    await setRows([{ name: 'a.mkv', type: 'video/x-matroska', target: 'wav' }]);
+    await settle(400);
+    const wav = await sliderVisible();
+    check('a WAV-only batch hides the quality slider too',
+      !wav.rendered && !wav.shown,
+      `slider rendered=${wav.rendered}, shown=${wav.shown}`);
+
     // 7. While converting, the pills are inert.
     await setRows([{ name: 'a.mp4', type: 'video/mp4', target: 'mp4' }]);
     await settle(400);
