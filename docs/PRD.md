@@ -29,6 +29,7 @@ answer rather than a hint in Non-Goals.
 | 2.2 Containers and audio | WebM/MKV/MOV/AVI, MP3/WAV extraction, audio ring | **Done** |
 | 2.3 AV1 | AV1 output on the existing containers | **Done** |
 | 2.4 HEVC/H.265 | H.265 output, software path | **Done** (hardware encoders deferred) |
+| 2.5 Audio formats | AIFF and Opus output alongside MP3/WAV | Not started |
 
 The report's sixth subphase — the smartphone PWA — is **out of scope for this
 implementation**. It needs its own build and deploy pipeline and shares nothing
@@ -253,9 +254,44 @@ Deliberate limits:
   hardware-conditional outside Apple platforms, so the PWA (#42) must not
   advertise it.
 
+## Phase 2.5 — AIFF and Opus audio (not started)
+
+Widens audio extraction from two targets to four. Both additions are containers
+the app's own converter can already write structurally — the same `-vn` drop,
+the same shared ffmpeg pump — so this is two more rows in the audio tables
+rather than a new converter. Verified against the shipped binary: `pcm_s16be`
+and the `aiff` muxer are present, as are `libopus` and the `opus` (Ogg Opus)
+muxer.
+
+| Conversion | Notes |
+| --- | --- |
+| Video → AIFF | `-vn -c:a pcm_s16be`, uncompressed big-endian PCM — the Apple counterpart of WAV. No quality mapping, same as WAV. |
+| Video → Opus | `-vn -c:a libopus -b:a {N}`, Ogg Opus in a `.opus` file. 48 kHz, lossy, so the slider maps to a bitrate rather than a quality index. |
+
+Deliberate limits and open questions:
+
+- **Gating follows the audio pattern that exists**: an output is offered only
+  when its *encoder* and its *muxer* are both in the probes, so a build with
+  `libopus` but no `opus` muxer simply does not offer the target.
+- **Two different quality units.** MP3 uses libmp3lame's `-q:a` 0–9 and Opus
+  takes `-b:a` bitrate, so the slider needs a second mapping alongside
+  `mp3_quality`. AIFF ignores the slider entirely, like WAV.
+- **AIFF inherits the 4 GiB size-field ceiling**, same class of limit as WAV's
+  RIFF ceiling (AIFF-C or RF64 would be needed beyond it).
+- **Outputs only.** The audio converter still reads `VIDEO_INPUT_FORMATS`, so
+  this adds targets, not an audio *input* family — an `.mp3 → .opus` conversion
+  is not part of this subphase. Widening inputs is its own decision.
+- The formats join the existing **audio ring** of the donut; the input→target
+  matrix needs no new rule, because a video row already offers every audio
+  target.
+- Parity lists follow the usual contract when this lands: the `useFlux.js` dev
+  mock, the `pickFiles` filter and preview allowlist in `window.py`, and the
+  assertions in `tests/test_formats.py`.
+
 ## Non-Goals
 
-- **Audio formats beyond MP3/WAV** (FLAC, OGG/Opus, M4A) — not in scope yet
+- **Audio formats beyond MP3, WAV, AIFF and Opus** (FLAC, M4A, AC-3) — not in
+  scope yet; AIFF and Opus are Phase 2.5 above
 - Cloud/online conversion features — app must work fully offline
 - macOS/Linux installers in v1.0 — Windows only initially
 - Batch folder processing — single/multiple file selection only
