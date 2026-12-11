@@ -147,74 +147,71 @@ _MUXERS_CACHE: tuple[_ProbeKey, frozenset[str]] | None = None
 
 _MISSING_KEY: _ProbeKey = ("", 0, 0)
 
-# How long a key check is trusted before the binary is re-examined.
+# How long a resolved *path* is trusted before locate_ffmpeg runs again.
 #
-# Finding the binary and stat-ing it are filesystem calls, and the probe
-# functions are called thousands of times per startup, so doing either on every
-# call cost ~1.2 s against a 265 ms unkeyed build. A one-second window keeps the
-# hot path free while still catching the case the key exists for - a sidecar
-# replaced in place - within a second. A different *path* (a new FLUX_FFMPEG, a
-# test's own stand-in) is caught immediately, because the path is compared
-# before the timestamp is ever consulted.
+# Locating costs ~1.1 ms per call here (Path(__file__).resolve()), and the probe
+# functions are called thousands of times per startup, so the path lookup is
+# memoised. Only the path: the key itself is recomputed on every call from one
+# os.stat (~29 us), because memoising that too would mean a sidecar replaced in
+# place kept answering from the old build until the window expired - which is
+# exactly the staleness this whole scheme exists to remove.
+#
+# The memo's identity is everything the resolved path depends on: the
+# FLUX_FFMPEG value and the resolver function object (a test monkeypatching
+# locate_ffmpeg misses immediately). What remains is a file replaced in place
+# AND the same FLUX_FFMPEG AND under a second since the last lookup - and the
+# per-call stat catches that on the next probe of that path anyway.
 _KEY_TRUST_SECONDS = 1.0
-# (checked_at, resolved_binary, key, the locate_ffmpeg that produced it)
-_key_cache: tuple[float, Path | None, _ProbeKey, object] | None = None
+# (checked_at, FLUX_FFMPEG, locate_ffmpeg, resolved_path)
+_locate_cache: tuple[float, str, object, Path | None] | None = None
 
 
-def _binary(ffmpeg: Path | None) -> Path | None:
-    """locate_ffmpeg(), memoised for a moment.
+def _key_of(ffmpeg: Path | None) -> _ProbeKey:
+    """The identity of one binary: (path, mtime_ns, size), or the missing key.
 
-    The resolver is part of the memo's identity: a test that monkeypatches
-    ``locate_ffmpeg`` swaps in a different function object, which misses the
-    memo immediately instead of serving the previous binary for the rest of the
-    trust window. That matters because this memo is consulted thousands of
-    times per startup, and "cheap" must not mean "one swap behind".
-    """
-    global _key_cache
-    if ffmpeg is not None:
-        return ffmpeg
-
-    resolver = locate_ffmpeg
-    now = time.monotonic()
-    if (
-        _key_cache is not None
-        and _key_cache[3] is resolver
-        and now - _key_cache[0] < _KEY_TRUST_SECONDS
-    ):
-        return _key_cache[1]
-    return resolver()
-
-
-def _probe_key(ffmpeg: Path | None) -> _ProbeKey:
-    """The identity of the binary a cached probe came from.
-
-    mtime alone is not enough: a test writes several stand-ins into one tmp
-    directory and coarse filesystem timestamps can land two in a single tick, so
-    the size is part of the key too. os.stat on the string path avoids the
+    mtime alone is not enough - a test writes several stand-ins into one tmp
+    directory and coarse filesystem timestamps can land two in a single tick -
+    so the size is part of it. os.stat on the string path avoids the
     Path.resolve() round trip, which is the expensive half of this call.
     """
-    global _key_cache
     if ffmpeg is None:
-        _key_cache = (time.monotonic(), None, _MISSING_KEY, locate_ffmpeg)
         return _MISSING_KEY
-
     path = str(ffmpeg)
-    now = time.monotonic()
-    if (
-        _key_cache is not None
-        and _key_cache[2][0] == path
-        and now - _key_cache[0] < _KEY_TRUST_SECONDS
-    ):
-        return _key_cache[2]
-
     try:
         info = os.stat(path)
     except OSError:
-        _key_cache = (now, ffmpeg, _MISSING_KEY, locate_ffmpeg)
         return _MISSING_KEY
-    key: _ProbeKey = (path, info.st_mtime_ns, info.st_size)
-    _key_cache = (now, ffmpeg, key, locate_ffmpeg)
-    return key
+    return (path, info.st_mtime_ns, info.st_size)
+
+
+def _resolve(ffmpeg: Path | None) -> tuple[Path | None, _ProbeKey]:
+    """The binary to probe and its key.
+
+    An explicit ``ffmpeg`` argument is keyed directly and never touches the
+    resolver's memo: otherwise one caller probing a path of its own would leave
+    that path behind as "what locate_ffmpeg says", and the next no-argument
+    probe - the app's own - would answer from a binary it never chose.
+    """
+    global _locate_cache
+    if ffmpeg is not None:
+        return ffmpeg, _key_of(ffmpeg)
+
+    override = os.environ.get("FLUX_FFMPEG", "").strip()
+    resolver = locate_ffmpeg
+    now = time.monotonic()
+    cached = _locate_cache
+    if (
+        cached is not None
+        and cached[1] == override
+        and cached[2] is resolver
+        and now - cached[0] < _KEY_TRUST_SECONDS
+    ):
+        found = cached[3]
+    else:
+        found = resolver()
+        _locate_cache = (now, override, resolver, found)
+    # Recomputed every call, never memoised - see _KEY_TRUST_SECONDS.
+    return found, _key_of(found)
 
 
 def probe_encoders(ffmpeg: Path | None = None) -> frozenset[str]:
@@ -230,9 +227,7 @@ def probe_encoders(ffmpeg: Path | None = None) -> frozenset[str]:
     ``reset_probe_cache()``.
     """
     global _ENCODERS_CACHE
-    ffmpeg = _binary(ffmpeg)
-
-    key = _probe_key(ffmpeg)
+    ffmpeg, key = _resolve(ffmpeg)
     if _ENCODERS_CACHE is not None and _ENCODERS_CACHE[0] == key:
         return _ENCODERS_CACHE[1]
 
@@ -340,9 +335,7 @@ def probe_muxers(ffmpeg: Path | None = None) -> frozenset[str]:
     format on a build whose encoders were already confirmed (see _has_muxer).
     """
     global _MUXERS_CACHE
-    ffmpeg = _binary(ffmpeg)
-
-    key = _probe_key(ffmpeg)
+    ffmpeg, key = _resolve(ffmpeg)
     if _MUXERS_CACHE is not None and _MUXERS_CACHE[0] == key:
         return _MUXERS_CACHE[1]
 
@@ -508,9 +501,12 @@ def reset_probe_cache() -> None:
     *same* binary starts reporting something new, which in practice means a test
     changing FAKE_ENCODERS/FAKE_MUXERS behind a fixed stand-in.
     """
-    global _ENCODERS_CACHE, _MUXERS_CACHE
+    global _ENCODERS_CACHE, _MUXERS_CACHE, _locate_cache
     _ENCODERS_CACHE = None
     _MUXERS_CACHE = None
+    # The memoised path goes too: "forget what you think you know" should not
+    # leave a resolved location behind for the next probe to trust.
+    _locate_cache = None
 
 
 # --- running one ffmpeg process ---------------------------------------------
