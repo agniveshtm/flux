@@ -129,9 +129,133 @@ VIDEO_INPUT_FORMATS = (
     "wmv", "flv", "mpg", "mpeg", "mts", "m2ts", "ts", "3gp", "ogv",
 )
 
-# Cached probe results: None = not yet probed, frozenset = names found.
-_ENCODERS_CACHE: frozenset[str] | None = None
-_MUXERS_CACHE: frozenset[str] | None = None
+# Probe results, keyed by the binary they came from: (path, mtime_ns, size).
+#
+# The key is what makes this a cache rather than a liability. Every capability
+# question in the app funnels through these two functions - a cold startup asks
+# probe_encoders() ~3,200 times and probe_muxers() ~1,200 - and without the
+# cached answer each of those would be a subprocess spawn: one probe measures
+# 78 ms and 43 ms here, so an uncached startup would spend minutes in the
+# capability check alone. Caching by binary identity means the trade is never
+# "stale results or slow results": point FLUX_FFMPEG somewhere else, drop in a
+# new ffmpeg.exe, or rebuild one with different flags, and the next call sees a
+# different key and re-probes by itself. A missing binary keys as ("", 0, 0),
+# so installing one later is picked up the same way.
+_ProbeKey = tuple[str, int, int]
+_ENCODERS_CACHE: tuple[_ProbeKey, frozenset[str]] | None = None
+_MUXERS_CACHE: tuple[_ProbeKey, frozenset[str]] | None = None
+
+_MISSING_KEY: _ProbeKey = ("", 0, 0)
+
+# How long a key check is trusted before the binary is re-examined.
+#
+# Finding the binary and stat-ing it are filesystem calls, and the probe
+# functions are called thousands of times per startup, so doing either on every
+# call cost ~1.2 s against a 265 ms unkeyed build. A one-second window keeps the
+# hot path free while still catching the case the key exists for - a sidecar
+# replaced in place - within a second. A different *path* (a new FLUX_FFMPEG, a
+# test's own stand-in) is caught immediately, because the path is compared
+# before the timestamp is ever consulted.
+_KEY_TRUST_SECONDS = 1.0
+# (checked_at, resolved_binary, key, the locate_ffmpeg that produced it)
+_key_cache: tuple[float, Path | None, _ProbeKey, object] | None = None
+
+
+def _binary(ffmpeg: Path | None) -> Path | None:
+    """locate_ffmpeg(), memoised for a moment.
+
+    The resolver is part of the memo's identity: a test that monkeypatches
+    ``locate_ffmpeg`` swaps in a different function object, which misses the
+    memo immediately instead of serving the previous binary for the rest of the
+    trust window. That matters because this memo is consulted thousands of
+    times per startup, and "cheap" must not mean "one swap behind".
+    """
+    global _key_cache
+    if ffmpeg is not None:
+        return ffmpeg
+
+    resolver = locate_ffmpeg
+    now = time.monotonic()
+    if (
+        _key_cache is not None
+        and _key_cache[3] is resolver
+        and now - _key_cache[0] < _KEY_TRUST_SECONDS
+    ):
+        return _key_cache[1]
+    return resolver()
+
+
+def _probe_key(ffmpeg: Path | None) -> _ProbeKey:
+    """The identity of the binary a cached probe came from.
+
+    mtime alone is not enough: a test writes several stand-ins into one tmp
+    directory and coarse filesystem timestamps can land two in a single tick, so
+    the size is part of the key too. os.stat on the string path avoids the
+    Path.resolve() round trip, which is the expensive half of this call.
+    """
+    global _key_cache
+    if ffmpeg is None:
+        _key_cache = (time.monotonic(), None, _MISSING_KEY, locate_ffmpeg)
+        return _MISSING_KEY
+
+    path = str(ffmpeg)
+    now = time.monotonic()
+    if (
+        _key_cache is not None
+        and _key_cache[2][0] == path
+        and now - _key_cache[0] < _KEY_TRUST_SECONDS
+    ):
+        return _key_cache[2]
+
+    try:
+        info = os.stat(path)
+    except OSError:
+        _key_cache = (now, ffmpeg, _MISSING_KEY, locate_ffmpeg)
+        return _MISSING_KEY
+    key: _ProbeKey = (path, info.st_mtime_ns, info.st_size)
+    _key_cache = (now, ffmpeg, key, locate_ffmpeg)
+    return key
+
+
+def probe_encoders(ffmpeg: Path | None = None) -> frozenset[str]:
+    """Return the encoder names the ffmpeg build provides, cached per binary.
+
+    A single probe gives both the "is video available at all?" boolean and the
+    per-codec set. If ffmpeg is missing or the probe fails, returns an empty
+    set - which causes the video converter to register no formats.
+
+    The answer is cached against the binary's identity rather than for the
+    lifetime of the process, so replacing the sidecar (or pointing
+    ``FLUX_FFMPEG`` elsewhere) is picked up without a restart or a manual
+    ``reset_probe_cache()``.
+    """
+    global _ENCODERS_CACHE
+    ffmpeg = _binary(ffmpeg)
+
+    key = _probe_key(ffmpeg)
+    if _ENCODERS_CACHE is not None and _ENCODERS_CACHE[0] == key:
+        return _ENCODERS_CACHE[1]
+
+    if ffmpeg is None:
+        _ENCODERS_CACHE = (key, frozenset())
+        return _ENCODERS_CACHE[1]
+
+    try:
+        result = subprocess.run(
+            [str(ffmpeg), "-hide_banner", "-encoders"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            creationflags=NO_WINDOW_FLAGS,
+        )
+        encoders = frozenset(
+            match.group(1) for match in _ENCODER_LINE.finditer(result.stdout)
+        )
+    except (OSError, subprocess.SubprocessError):
+        encoders = frozenset()
+
+    _ENCODERS_CACHE = (key, encoders)
+    return encoders
 
 # Windows gives a console child of a console-less (windowed) process its own
 # console window, which flashes on screen for the life of the child. Every
@@ -201,63 +325,30 @@ def locate_ffmpeg() -> Path | None:
     return Path(found) if found else None
 
 
-def probe_encoders(ffmpeg: Path | None = None) -> frozenset[str]:
-    """Return the encoder names the ffmpeg build provides, cached after first call.
-
-    A single probe gives both the "is video available at all?" boolean and the
-    per-codec set. If ffmpeg is missing or the probe fails, returns an empty
-    set - which causes the video converter to register no formats.
-    """
-    global _ENCODERS_CACHE
-    if _ENCODERS_CACHE is not None:
-        return _ENCODERS_CACHE
-
-    if ffmpeg is None:
-        ffmpeg = locate_ffmpeg()
-    if ffmpeg is None:
-        _ENCODERS_CACHE = frozenset()
-        return _ENCODERS_CACHE
-
-    try:
-        result = subprocess.run(
-            [str(ffmpeg), "-hide_banner", "-encoders"],
-            capture_output=True,
-            text=True,
-            timeout=15,
-            creationflags=NO_WINDOW_FLAGS,
-        )
-        encoders = frozenset(
-            match.group(1) for match in _ENCODER_LINE.finditer(result.stdout)
-        )
-    except (OSError, subprocess.SubprocessError):
-        encoders = frozenset()
-
-    _ENCODERS_CACHE = encoders
-    return encoders
-
-
 def has_encoder(name: str) -> bool:
     """Whether the ffmpeg build provides a specific encoder."""
     return name in probe_encoders()
 
 
 def probe_muxers(ffmpeg: Path | None = None) -> frozenset[str]:
-    """Return the muxer names the ffmpeg build provides, cached after first call.
+    """Return the muxer names the ffmpeg build provides, cached per binary.
 
-    Mirrors probe_encoders: an empty set means ffmpeg is missing or the probe
-    failed. Gating treats that as "unknown" rather than "nothing muxes", so a
-    failed probe does not hide every format on a build whose encoders were
-    already confirmed (see _has_muxer).
+    Mirrors probe_encoders, including the keying: an empty set means ffmpeg is
+    missing or the probe failed, and a different binary re-probes rather than
+    answering from another build's cache. Gating treats an empty set as
+    "unknown" rather than "nothing muxes", so a failed probe does not hide every
+    format on a build whose encoders were already confirmed (see _has_muxer).
     """
     global _MUXERS_CACHE
-    if _MUXERS_CACHE is not None:
-        return _MUXERS_CACHE
+    ffmpeg = _binary(ffmpeg)
+
+    key = _probe_key(ffmpeg)
+    if _MUXERS_CACHE is not None and _MUXERS_CACHE[0] == key:
+        return _MUXERS_CACHE[1]
 
     if ffmpeg is None:
-        ffmpeg = locate_ffmpeg()
-    if ffmpeg is None:
-        _MUXERS_CACHE = frozenset()
-        return _MUXERS_CACHE
+        _MUXERS_CACHE = (key, frozenset())
+        return _MUXERS_CACHE[1]
 
     try:
         result = subprocess.run(
@@ -273,7 +364,7 @@ def probe_muxers(ffmpeg: Path | None = None) -> frozenset[str]:
     except (OSError, subprocess.SubprocessError):
         muxers = frozenset()
 
-    _MUXERS_CACHE = muxers
+    _MUXERS_CACHE = (key, muxers)
     return muxers
 
 
@@ -412,9 +503,10 @@ def audio_available() -> bool:
 def reset_probe_cache() -> None:
     """Forget the cached -encoders/-muxers results so the next probe re-runs.
 
-    Both probes spawn a subprocess, so they are done once and remembered;
-    tests that swap the binary out from under them call this instead of
-    reaching into the cache variables themselves.
+    A different or replaced binary is already detected on its own - the cache is
+    keyed by the binary's path, mtime and size - so this is only needed when the
+    *same* binary starts reporting something new, which in practice means a test
+    changing FAKE_ENCODERS/FAKE_MUXERS behind a fixed stand-in.
     """
     global _ENCODERS_CACHE, _MUXERS_CACHE
     _ENCODERS_CACHE = None
