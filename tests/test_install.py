@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+import flux.services.ffmpeg as ffmpeg_module
 from flux.window import FluxAPI
 
 # Every switch installUpdate must pass. Documented in Inno Setup's
@@ -48,6 +49,12 @@ def on_windows(monkeypatch: pytest.MonkeyPatch) -> None:
     with AttributeError.
     """
     monkeypatch.setattr(sys, "platform", "win32")
+    # Faking the platform is not enough on its own: building a FluxAPI probes
+    # ffmpeg for its capability gate, and shutil.which reads sys.platform - on
+    # Linux the faked "win32" sends it down a Windows branch that needs the
+    # _winapi module and raises AttributeError. The updater tests do not
+    # exercise conversion, so pin the probe to "no binary" instead.
+    monkeypatch.setattr(ffmpeg_module, "locate_ffmpeg", lambda: None)
     # Win32 values: DETACHED_PROCESS and CREATE_NEW_PROCESS_GROUP.
     monkeypatch.setattr(subprocess, "DETACHED_PROCESS", 0x00000008, raising=False)
     monkeypatch.setattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200, raising=False)

@@ -60,6 +60,27 @@ def real_ffmpeg() -> Path:
 
 
 @pytest.fixture(scope="session")
+def vendored_ffmpeg(real_ffmpeg: Path) -> Path:
+    """The vendored sidecar specifically, for the tests that pin *its* build.
+
+    Those assertions are about the exact binary the installer ships, so a
+    system ffmpeg on PATH must not stand in for it - on Linux that is a
+    different build with a different encoder list, and the test would either
+    fail (claiming the vendored build lost codecs it never had) or pass while
+    checking nothing. vendor/ffmpeg.exe is a Windows binary and is gitignored,
+    so this skips on both counts rather than pretending.
+    """
+    if not VENDORED_FFMPEG.exists():
+        pytest.skip("vendor/ffmpeg.exe is absent; nothing to pin the build to")
+    if real_ffmpeg.resolve() != VENDORED_FFMPEG.resolve():
+        pytest.skip(
+            f"the located binary is {real_ffmpeg}, not vendor/ffmpeg.exe - "
+            "these assertions are about the vendored build"
+        )
+    return real_ffmpeg
+
+
+@pytest.fixture(scope="session")
 def real_clip(tmp_path_factory, real_ffmpeg: Path) -> Path:
     """A real H.264 + AAC clip synthesised from test patterns.
 
@@ -113,16 +134,13 @@ def _stream_summary(ffmpeg: Path, path: Path) -> str:
     )
 
 
-def test_the_vendored_build_includes_libx264(real_ffmpeg: Path) -> None:
+def test_the_vendored_build_includes_libx264(vendored_ffmpeg: Path) -> None:
     # The whole vendoring decision in one assertion: gyan.dev essentials
     # (GPLv3) was chosen over the LGPL builds precisely because it ships
     # libx264, and libx264-first is the Phase 2.1 contract - a build that
     # silently fell back to VP9 would break it.
-    if not VENDORED_FFMPEG.exists():
-        pytest.skip("vendor/ffmpeg.exe is absent; nothing to pin the build to")
-
     proc = subprocess.run(
-        [str(real_ffmpeg), "-hide_banner", "-encoders"],
+        [str(vendored_ffmpeg), "-hide_banner", "-encoders"],
         capture_output=True, text=True, timeout=60,
     )
     assert proc.returncode == 0, proc.stderr
@@ -136,7 +154,7 @@ def test_the_vendored_build_includes_libx264(real_ffmpeg: Path) -> None:
 
 
 def test_the_vendored_build_includes_the_phase_2_2_encoders(
-    real_ffmpeg: Path,
+    vendored_ffmpeg: Path,
 ) -> None:
     """The containers and extractions we advertise need their codecs present.
 
@@ -147,11 +165,8 @@ def test_the_vendored_build_includes_the_phase_2_2_encoders(
     an incomplete matrix. This pins the matrix the release is supposed to have,
     the same way libx264 is pinned.
     """
-    if not VENDORED_FFMPEG.exists():
-        pytest.skip("vendor/ffmpeg.exe is absent; nothing to pin the build to")
-
     proc = subprocess.run(
-        [str(real_ffmpeg), "-hide_banner", "-encoders"],
+        [str(vendored_ffmpeg), "-hide_banner", "-encoders"],
         capture_output=True, text=True, timeout=60,
     )
     assert proc.returncode == 0, proc.stderr

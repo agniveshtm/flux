@@ -21,13 +21,30 @@ from flux.window import FluxAPI
 
 @pytest.fixture
 def settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Point the settings file at a temp dir and hand back its path."""
+    """Point the settings file at a temp dir and hand back its path.
+
+    Both roots are redirected rather than faking ``sys.platform``. Faking it is
+    what broke this suite on Linux CI: the platform is what picks between the
+    two roots, but it is read by everything else the test calls too - including
+    ``shutil.which`` inside the ffmpeg probe, which takes its Windows branch,
+    reaches for the ``_winapi`` module a Linux build does not have, and raises
+    ``AttributeError: 'NoneType' object has no attribute
+    'NeedCurrentDirectoryForExePath'``. The bug was latent while the probe
+    result was cached for the whole session; a per-binary cache means the probe
+    actually runs, so the impersonation has to go.
+
+    Redirecting both variables keeps the test honest on either platform, and the
+    returned path is whatever the real platform resolves.
+    """
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
-    monkeypatch.setattr(sys, "platform", "win32")
-    return tmp_path / "Flux" / "settings.json"
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    return FluxAPI._settings_path()
 
 
 def test_settings_path_is_per_user(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    # The one place that *does* impersonate a platform, because the branch under
+    # test is the branch that picks it. Safe here: this only calls the static
+    # path helper, so no ffmpeg probe (and no shutil.which) runs underneath.
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     monkeypatch.setattr(sys, "platform", "win32")
     assert FluxAPI._settings_path() == tmp_path / "Flux" / "settings.json"
