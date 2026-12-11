@@ -2,7 +2,7 @@
 
 ## Overview
 
-Flux is a desktop file converter application for general consumers. It provides a simple, offline-first interface for converting between common image formats (JPG, PNG, WebP, ICO, AVIF, GIF and HEIC/HEIF), and — since Phase 2.1 — for converting video into MP4, still frames and animated GIF. Phase 2.2 widens the video matrix to WebM, MKV, MOV and AVI, and adds MP3/WAV audio extraction from clips. Conversion itself runs entirely offline — the only network traffic is the optional in-app update check — and the app is packaged as a native Windows installer.
+Flux is a desktop file converter application for general consumers. It provides a simple, offline-first interface for converting between common image formats (JPG, PNG, WebP, ICO, AVIF, GIF and HEIC/HEIF), and — since Phase 2.1 — for converting video into MP4, still frames and animated GIF. Phase 2.2 widens the video matrix to WebM, MKV, MOV and AVI, and adds audio extraction from clips; Phase 2.5 completes that set with AIFF and Opus. Conversion itself runs entirely offline — the only network traffic is the optional in-app update check — and the app is packaged as a native Windows installer.
 
 **Tech Stack**: Python + pywebview (desktop shell), Vue 3 + Tailwind CSS (frontend, in `src/flux/frontend`), Pillow + pillow-heif (image conversion), a vendored ffmpeg sidecar binary (video conversion, `vendor/ffmpeg.exe`, shipped beside `flux.exe` by the installer), PyInstaller + Inno Setup (packaging).
 
@@ -10,7 +10,7 @@ Flux is a desktop file converter application for general consumers. It provides 
 
 - Provide a clean, CloudConvert-inspired UI (crimson-red + black theme with light/dark toggle) for file conversion
 - Support all seven image formats in both directions (Phase 1.1 + 1.3): JPG, PNG, WebP, ICO, AVIF, GIF, HEIC
-- Convert video: video containers to MP4, WebM, MKV, MOV and AVI, video to still frames, clips to animated GIF, and clips to MP3/WAV audio (Phase 2.1 + 2.2, capability-gated on ffmpeg)
+- Convert video: video containers to MP4, WebM, MKV, MOV and AVI, video to still frames, clips to animated GIF, and clips to MP3, WAV, AIFF or Opus audio (Phase 2.1 + 2.2 + 2.5, capability-gated on ffmpeg)
 - Work fully offline — no CDN dependencies, Vue vendored locally, Tailwind compiled via standalone CLI
 - Distribute via a single Windows installer (Inno Setup) built with PyInstaller
 - Keep conversion operations off the UI thread with progress reporting
@@ -29,6 +29,7 @@ answer rather than a hint in Non-Goals.
 | 2.2 Containers and audio | WebM/MKV/MOV/AVI, MP3/WAV extraction, audio ring | **Done** |
 | 2.3 AV1 | AV1 output on the existing containers | **Done** |
 | 2.4 HEVC/H.265 | H.265 output, software path | **Done** (hardware encoders deferred) |
+| 2.5 Audio formats | AIFF and Opus output alongside MP3/WAV | **Done** |
 
 The report's sixth subphase — the smartphone PWA — is **out of scope for this
 implementation**. It needs its own build and deploy pipeline and shares nothing
@@ -253,9 +254,48 @@ Deliberate limits:
   hardware-conditional outside Apple platforms, so the PWA (#42) must not
   advertise it.
 
+## Phase 2.5 — AIFF and Opus audio
+
+Widens audio extraction from two targets to four. Both additions were containers
+the app's own converter could already write structurally — the same `-vn` drop,
+the same shared ffmpeg pump — so this was two more rows in the audio tables
+rather than a new converter. Verified against the shipped binary before the
+command lines were written: `pcm_s16be` with the `aiff` muxer, and `libopus`
+with the `opus` (Ogg Opus) muxer.
+
+| Conversion | Notes |
+| --- | --- |
+| Video → AIFF | `-vn -c:a pcm_s16be`, uncompressed big-endian PCM — the Apple counterpart of WAV. No quality mapping, same as WAV. |
+| Video → Opus | `-vn -c:a libopus -b:a {64..192}k`, Ogg Opus in a `.opus` file. 48 kHz, lossy, so the slider maps to a bitrate rather than a quality index. |
+
+Deliberate limits:
+
+- **Gating follows the audio pattern that already existed**: an output is
+  offered only when its *encoder* and its *muxer* are both in the probes, so a
+  build with `libopus` but no `opus` muxer does not offer `.opus`. `.opus` is
+  Ogg Opus and its muxer is named `opus`, not `ogg` — `ogg` would write a
+  `.ogg` file under a `.opus` name.
+- **Two different quality units.** MP3 keeps libmp3lame's `-q:a` 0–9; Opus takes
+  `-b:a` and gets its own `opus_bitrate()` mapping, 64k–192k, with the untouched
+  default at 128k (the bitrate the video path already pairs with Opus, and the
+  middle of the window). AIFF ignores the slider entirely, like WAV.
+- **AIFF inherits the 4 GiB size-field ceiling**, same class of limit as WAV's
+  RIFF ceiling (AIFF-C or RF64 would be needed beyond it).
+- **Outputs only.** The audio converter still reads `VIDEO_INPUT_FORMATS`, so
+  this added targets, not an audio *input* family — an `.mp3 → .opus`
+  conversion is still not possible. Widening inputs is its own decision.
+- The formats join the existing **audio ring** of the donut; the input→target
+  matrix needed no new rule, because a video row already offers every audio
+  target.
+- Parity lists were updated in the same change: the `useFlux.js` dev mock
+  (outputs, kinds, rings), `TARGET_PREFERENCE` in `main.js`, and the assertions
+  in `tests/test_formats.py`. No `window.py` change was needed — the native
+  picker lists *inputs*, and these are outputs.
+
 ## Non-Goals
 
-- **Audio formats beyond MP3/WAV** (FLAC, OGG/Opus, M4A) — not in scope yet
+- **Audio formats beyond MP3, WAV, AIFF and Opus** (FLAC, M4A, AC-3) — not in
+  scope yet; AIFF and Opus are Phase 2.5 above
 - Cloud/online conversion features — app must work fully offline
 - macOS/Linux installers in v1.0 — Windows only initially
 - Batch folder processing — single/multiple file selection only

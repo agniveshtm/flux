@@ -85,7 +85,7 @@ const mockSupportedFormats = {
     'mpg', 'mpeg', 'mts', 'm2ts', 'ts', '3gp', 'ogv'],
   output: [
     'jpg', 'png', 'webp', 'ico', 'gif', 'avif', 'heic',
-    'mp4', 'webm', 'mkv', 'mov', 'avi', 'mp3', 'wav',
+    'mp4', 'webm', 'mkv', 'mov', 'avi', 'mp3', 'wav', 'aiff', 'opus',
   ],
   // Which converter writes each output format. The real matrix comes from
   // the bridge, which reports this from the converter registry; the copy
@@ -95,18 +95,18 @@ const mockSupportedFormats = {
     jpg: 'image', png: 'image', webp: 'image', ico: 'image',
     gif: 'image', avif: 'image', heic: 'image',
     mp4: 'video', webm: 'video', mkv: 'video', mov: 'video', avi: 'video',
-    mp3: 'audio', wav: 'audio',
+    mp3: 'audio', wav: 'audio', aiff: 'audio', opus: 'audio',
   },
   // The donut's ring membership, mirroring
   // ConverterRegistry.supported_output_rings: every format in the ring its
   // converter kind declares, plus GIF in the video ring as well - the mock's
   // video rows offer gif -> mp4, so its video ring has to show GIF like the
-  // real payload does. Audio extraction writes its own kind, so MP3/WAV sit
-  // in the audio ring. Pinned to the backend by tests/test_formats.py.
+  // real payload does. Audio extraction writes its own kind, so every audio
+  // target sits in the audio ring. Pinned to the backend by tests/test_formats.py.
   rings: {
     image: ['avif', 'gif', 'heic', 'ico', 'jpg', 'png', 'webp'],
     video: ['avi', 'gif', 'mkv', 'mov', 'mp4', 'webm'],
-    audio: ['mp3', 'wav'],
+    audio: ['aiff', 'mp3', 'opus', 'wav'],
   },
   // Which codecs each output can carry, mirroring
   // ConverterRegistry.supported_output_codecs. Only the containers that can

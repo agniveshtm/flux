@@ -140,11 +140,12 @@ def test_the_vendored_build_includes_the_phase_2_2_encoders(
 ) -> None:
     """The containers and extractions we advertise need their codecs present.
 
-    Phase 2.2 added WebM/VP9, Opus for WebM/MKV, and MP3/WAV extraction. Each
-    target is capability-gated at runtime, so a build missing one would
-    simply hide it - but the *vendored* build is the one the installer ships,
-    and a silent hide would mean shipping an incomplete matrix. This pins the
-    matrix the release is supposed to have, the same way libx264 is pinned.
+    Phase 2.2 added WebM/VP9, Opus for WebM/MKV, and MP3/WAV extraction; Phase
+    2.5 added AIFF and Opus extraction. Each target is capability-gated at
+    runtime, so a build missing one would simply hide it - but the *vendored*
+    build is the one the installer ships, and a silent hide would mean shipping
+    an incomplete matrix. This pins the matrix the release is supposed to have,
+    the same way libx264 is pinned.
     """
     if not VENDORED_FFMPEG.exists():
         pytest.skip("vendor/ffmpeg.exe is absent; nothing to pin the build to")
@@ -154,7 +155,7 @@ def test_the_vendored_build_includes_the_phase_2_2_encoders(
         capture_output=True, text=True, timeout=60,
     )
     assert proc.returncode == 0, proc.stderr
-    for encoder in ("libvpx-vp9", "libopus", "libmp3lame", "pcm_s16le"):
+    for encoder in ("libvpx-vp9", "libopus", "libmp3lame", "pcm_s16le", "pcm_s16be"):
         assert encoder in proc.stdout, f"the vendored build lost {encoder}"
         assert encoder in probe_encoders()
 
@@ -299,7 +300,7 @@ def test_every_video_container_encodes_and_decodes(
 def test_every_audio_target_extracts_and_decodes(
     real_ffmpeg: Path, real_clip: Path, tmp_path: Path, target: str
 ) -> None:
-    """MP3 and WAV must contain the soundtrack and nothing else.
+    """Every audio target must contain the soundtrack and nothing else.
 
     ``-vn`` is the flag under test: if it stopped being passed, ffmpeg would
     try to carry the video stream into a container that cannot hold it (or

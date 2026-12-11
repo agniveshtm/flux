@@ -36,12 +36,38 @@ Object.entries(components).forEach(([name, component]) => {
 // worth showing; a target not listed here ignores a quality option.
 // MP4 is quality-driven too - its encoder maps the slider onto CRF (see
 // x264_crf/vp9_crf in flux/services/video_converter.py).
+// WAV and AIFF are absent on purpose: uncompressed PCM has no bitrate to set,
+// which is the same reason the backend ignores a quality option for them.
+// Opus is present for the mirror-image reason - its slider maps onto a bitrate
+// (opus_bitrate in flux/services/audio_converter.py), so without it an
+// Opus-only batch would show no slider and always write the 128k default.
 const LOSSY_TARGETS = new Set([
   'jpg', 'webp', 'avif', 'heic',
   'mp4', 'webm', 'mkv', 'mov', 'avi',
-  'mp3',
+  'mp3', 'opus',
 ]);
 
+// Where the thumb rests while nothing is overridden, per target: the slider
+// value that *is* that encoder's untouched default. The backend maps the
+// slider onto each encoder's own scale (CRF windows for the video codecs,
+// -q:a for MP3, a bitrate for Opus) and each of those defaults sits at a
+// different slider position, so a single rest value - 80, as this used to be -
+// meant the first touch of the slider jumped every encoder except the ones
+// whose default happened to be there. Pinned against the backend mappings by
+// tests/test_formats.py.
+const DEFAULT_QUALITY = {
+  jpg: 90,
+  webp: 90,
+  heic: 90,
+  avif: 80,
+  mp3: 80,
+  mp4: 50,
+  mkv: 50,
+  mov: 50,
+  avi: 50,
+  opus: 50,
+  webm: 28,
+};
 // Codec labels. The keys are the backend's codec names (the registry reports
 // which codecs each container can carry); the values are what people call
 // them. An unknown key falls back to upper case, so a codec added to the
@@ -74,7 +100,7 @@ const CODEC_LABELS = {
 // order alone, never by the backend's alphabetical one.
 const TARGET_PREFERENCE = [
   'mp4', 'webm', 'mkv', 'mov', 'avi',
-  'mp3', 'wav',
+  'mp3', 'wav', 'aiff', 'opus',
   'jpg', 'png', 'webp', 'ico', 'gif', 'heic', 'avif',
 ];
 
@@ -241,6 +267,22 @@ const App = {
 
     const showQualityOption = computed(() => {
       return [...pendingTargets.value].some((target) => LOSSY_TARGETS.has(target));
+    });
+
+    // Where the thumb rests. A single pending target answers it directly; with
+    // several, the rest positions agree only when every target carries one, and
+    // where they disagree (MP4 at 50 next to JPG at 90) the thumb parks at the
+    // middle of the range - it is a rest position, not an override, since
+    // nothing is sent until the user actually moves it.
+    const defaultQuality = computed(() => {
+      const rests = [...pendingTargets.value]
+        .filter((target) => LOSSY_TARGETS.has(target))
+        .map((target) => DEFAULT_QUALITY[target])
+        .filter((value) => typeof value === 'number');
+      if (!rests.length) return 50;
+      const low = Math.min(...rests);
+      const high = Math.max(...rests);
+      return low === high ? low : Math.round((low + high) / 2);
     });
 
     // --- Codec option ------------------------------------------------------
@@ -1122,6 +1164,7 @@ const App = {
       isConverting,
       showDitherOption,
       showQualityOption,
+      defaultQuality,
       showCodecOption,
       qualityOverride,
       codecValue,
@@ -1226,6 +1269,7 @@ const App = {
       </main>
       <ConversionOptions
         :quality="qualityOverride"
+        :default-quality="defaultQuality"
         :dither="dither"
         :codec="codecValue"
         :codecs="codecChoices"

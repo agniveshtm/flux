@@ -48,7 +48,7 @@ flowchart LR
 | `convert` | `{ files: { name, size, type, path }[], targetFormat: string, options?: { outputDir: string, quality?: number, dither?: boolean, icoSizes?: number[] } }` | `{ jobId: string }` | `VALIDATION_ERROR`, `UNSUPPORTED_FORMAT` |
 | `getProgress` | `{ jobId: string }` | `{ status: 'pending'\|'running'\|'complete'\|'error', progress: 0-100, outputPaths?: string[], outputs?: { input: string, output: string }[], error?: string }` | `NOT_FOUND` |
 | `cancel` | `{ jobId: string }` | `{ cancelled: boolean }` | `NOT_FOUND`, `ALREADY_COMPLETE` |
-| `getSupportedFormats` | — | `{ input: string[], output: string[], kinds: Record<format, 'image'\|'video'\|'audio'>, targets: Record<input, format[]>, rings: { image: format[], video: format[], audio: format[] } }` — the single source of truth for the UI's conversion matrix *and* the donut's ring grouping (GIF appears in both image and video; MP3/WAV form the audio ring) | — |
+| `getSupportedFormats` | — | `{ input: string[], output: string[], kinds: Record<format, 'image'\|'video'\|'audio'>, targets: Record<input, format[]>, rings: { image: format[], video: format[], audio: format[] } }` — the single source of truth for the UI's conversion matrix *and* the donut's ring grouping (GIF appears in both image and video; the audio targets form the audio ring) | — |
 | `pickFiles` | `{ multiple?: boolean }` | `{ paths: string[] }` | `CANCELLED` |
 | `pickOutputDir` | — | `{ path: string }` | `CANCELLED` |
 | `openOutputDir` | `{ path: string }` | `{ opened: boolean }` | `VALIDATION_ERROR`, `OPEN_ERROR` |
@@ -241,11 +241,13 @@ class BaseConverter(ABC):
   cancel.
 - **Phase 2.2**: the video converter now writes MP4, WebM, MKV, MOV and AVI,
   and `FFmpegAudioConverter` (`audio_converter.py`, kind `audio`) extracts
-  MP3/WAV from the same containers. Codec tables live in
+  MP3, WAV, AIFF and Opus (Phase 2.5) from the same containers. Codec tables
+  live in
   `services/ffmpeg.py` — `VIDEO_OUTPUT_CODECS` (per-container codec preference,
   each codec mapped to the encoders that can produce it),
   `VIDEO_AUDIO_ENCODERS` (AAC for MP4/MOV/AVI, Opus for
-  WebM/MKV), `AUDIO_OUTPUT_ENCODERS` (libmp3lame / pcm_s16le), and the
+  WebM/MKV), `AUDIO_OUTPUT_ENCODERS` (libmp3lame / pcm_s16le / pcm_s16be /
+  libopus), and the
   `VIDEO_OUTPUT_MUXERS`/`AUDIO_OUTPUT_MUXERS` tables (MKV's muxer is
   `matroska`; the rest match their extension). Gating is
   `video_output_available()` (one encodable codec **and** its paired audio
@@ -279,9 +281,9 @@ class BaseConverter(ABC):
   rather than the intersection's first entry. Only software encoders are used:
   `libsvtav1`/`libaom-av1` and `libx265`.
 - **Audio only from video**: `FFmpegAudioConverter` reads `VIDEO_INPUT_FORMATS`
-  and nothing else, so the registry's pairing rule keeps MP3/WAV off every
-  still row (GIF included) without a special case. The converter's kind puts
-  MP3/WAV in their own donut ring.
+  and nothing else, so the registry's pairing rule keeps every audio target off
+  every still row (GIF included) without a special case. The converter's kind
+  puts MP3/WAV/AIFF/Opus in their own donut ring.
 - **AVI index reserve**: `container_args` passes
   `-reserve_index_space 65536`, not the research table's 16M. At 16 MiB the
   padding inside each AVI `strl` pushes the second stream past the demuxer's
@@ -370,7 +372,7 @@ flux/
 │   │   ├── ffmpeg.py          # locate/probe/gate + shared run_ffmpeg pump
 │   │   ├── image_converter.py  # PillowImageConverter (+ video→stills/GIF)
 │   │   ├── video_converter.py  # FFmpegVideoConverter (MP4/WebM/MKV/MOV/AVI)
-│   │   ├── audio_converter.py  # FFmpegAudioConverter (MP3/WAV from clips)
+│   │   ├── audio_converter.py  # FFmpegAudioConverter (MP3/WAV/AIFF/Opus from clips)
 │   │   └── updater.py         # GitHub release check + installer download
 │   ├── assets/                 # favicons, logos
 │       └── frontend/               # Vue 3 + Tailwind (vendored)

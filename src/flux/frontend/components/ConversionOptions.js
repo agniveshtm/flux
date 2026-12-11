@@ -22,6 +22,15 @@ window.Flux.ConversionOptions = {
       default: null,
       validator: (value) => value === null || (value >= 0 && value <= 100),
     },
+    // Where the thumb rests while nothing is overridden, as a slider value.
+    // The caller derives it from the pending targets, because each encoder's
+    // untouched default corresponds to a different slider position - a single
+    // rest value would make "touching the slider" a jump rather than a step.
+    defaultQuality: {
+      type: Number,
+      default: 50,
+      validator: (value) => value >= 0 && value <= 100,
+    },
     // The codec in force and the codecs on offer, both decided by the caller:
     // the list is already the intersection over every pending target, so this
     // component never decides which codecs exist or which one to prefer.
@@ -57,10 +66,11 @@ window.Flux.ConversionOptions = {
   emits: ['update:quality', 'update:codec', 'update:dither', 'reset-quality'],
   computed: {
     // The slider always shows a position, so while nothing has been overridden
-    // it rests at the same default the encoders use. It reads "Default" rather
-    // than a number that is not actually in effect.
+    // it rests where the caller puts it - the value that *is* each pending
+    // encoder's untouched default. It reads "Default" while it rests there
+    // rather than a number that is not actually in effect.
     sliderValue() {
-      return this.quality === null ? 80 : this.quality;
+      return this.quality === null ? this.defaultQuality : this.quality;
     },
     qualityLabel() {
       return this.quality === null ? 'Default' : String(this.quality);

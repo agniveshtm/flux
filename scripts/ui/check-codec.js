@@ -229,6 +229,74 @@ const { check, finish, instrumentFrontend, openPage } = require('./lib');
       (await pills()) === null,
       'the picker rendered for an MP3 target');
 
+    // 6b. The quality slider follows the same rule one level up, and it is the
+    //     one place an audio target can lose its only control. Opus takes a
+    //     bitrate, so its slider is worth showing; WAV and AIFF are uncompressed
+    //     and have nothing to set.
+    const sliderVisible = async () => page.evaluate(`
+      (function(){
+        var slider = document.querySelector('#flux-quality');
+        return {
+          rendered: !!slider,
+          enabled: slider ? !slider.disabled : false,
+          shown: window.__flux.showQualityOption.value,
+          value: slider ? Number(slider.value) : null,
+          rest: window.__flux.defaultQuality.value
+        };
+      })()
+    `);
+
+    await setRows([{ name: 'a.mkv', type: 'video/x-matroska', target: 'opus' }]);
+    await settle(400);
+    const opus = await sliderVisible();
+    check('an Opus-only batch shows the quality slider',
+      opus.rendered && opus.shown,
+      `slider rendered=${opus.rendered}, shown=${opus.shown}`);
+    // The untouched default is 128k, which the slider reaches at its middle -
+    // so the thumb has to rest there, or the first touch jumps the bitrate.
+    check('...and the thumb rests on the 128 kb/s default',
+      opus.rest === 50 && opus.value === 50,
+      `rest=${opus.rest}, thumb=${opus.value}`);
+
+    await setRows([{ name: 'a.mkv', type: 'video/x-matroska', target: 'aiff' }]);
+    await settle(400);
+    const aiff = await sliderVisible();
+    check('an AIFF-only batch hides the quality slider',
+      !aiff.rendered && !aiff.shown,
+      `slider rendered=${aiff.rendered}, shown=${aiff.shown}`);
+
+    await setRows([{ name: 'a.mkv', type: 'video/x-matroska', target: 'wav' }]);
+    await settle(400);
+    const wav = await sliderVisible();
+    check('a WAV-only batch hides the quality slider too',
+      !wav.rendered && !wav.shown,
+      `slider rendered=${wav.rendered}, shown=${wav.shown}`);
+
+    // 6c. Each encoder's untouched default sits at a different slider position,
+    //     so the thumb has to rest per target - the old fixed 80 made the first
+    //     touch a jump for every encoder except MP3 and AVIF.
+    const restFor = async (target) => {
+      await setRows([{ name: 'a.mkv', type: 'video/x-matroska', target }]);
+      await settle(350);
+      const visible = await sliderVisible();
+      return visible.rendered ? visible.rest : null;
+    };
+    check('the thumb rests at 50 for MP4 (the CRF midpoint)',
+      (await restFor('mp4')) === 50,
+      'MP4 rested somewhere else');
+    check('...at 90 for JPG (Pillow quality default)',
+      (await restFor('jpg')) === 90,
+      'JPG rested somewhere else');
+    check('...at 80 for AVIF',
+      (await restFor('avif')) === 80,
+      'AVIF rested somewhere else');
+    check('...at 28 for WebM (where VP9 reproduces its CRF 32 default)',
+      (await restFor('webm')) === 28,
+      'WebM rested somewhere else');
+    check('AIFF and WAV have no rest position to rest on',
+      (await restFor('aiff')) === null && (await restFor('wav')) === null,
+      'an uncompressed target showed a slider');
+
     // 7. While converting, the pills are inert.
     await setRows([{ name: 'a.mp4', type: 'video/mp4', target: 'mp4' }]);
     await settle(400);
