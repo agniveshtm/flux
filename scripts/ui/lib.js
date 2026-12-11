@@ -111,7 +111,7 @@ function instrumentFrontend() {
     `${lead}${indent}window.__flux = { files, bulkTarget, supportedOutputs, ` +
     `handleSelectTarget, showCodecOption, codecChoices, codecValue, ` +
     `handleCodecChange, showQualityOption, qualityOverride, isConverting, ` +
-    `theme, themePreference, cycleTheme, setThemePreference };` +
+    `defaultQuality, theme, themePreference, cycleTheme, setThemePreference };` +
     `${nl}${nl}${indent}return {${nl}${inner}theme,`
   );
   fs.writeFileSync(mainPath, patched);

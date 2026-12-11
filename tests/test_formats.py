@@ -28,6 +28,7 @@ import re
 from pathlib import Path
 
 from flux.converter import normalize_format
+from flux.services.audio_converter import mp3_quality, opus_bitrate
 from flux.services.ffmpeg import (
     AUDIO_OUTPUT_FORMATS,
     VIDEO_INPUT_FORMATS,
@@ -44,6 +45,7 @@ from flux.services.image_converter import (
     _avif_available,
     _heif_available,
 )
+from flux.services.video_converter import av1_crf, hevc_crf, vp9_crf, x264_crf
 from flux.window import FluxAPI
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -381,6 +383,90 @@ def _target_preference() -> list[str]:
     )
     assert match, "TARGET_PREFERENCE not found in main.js"
     return re.findall(r"['\"]([^'\"]+)['\"]", match.group("items"))
+
+
+def _default_quality() -> dict[str, int]:
+    """Pull DEFAULT_QUALITY's entries out of main.js."""
+    source = MAIN_JS.read_text(encoding="utf-8")
+    match = re.search(
+        r"const DEFAULT_QUALITY\s*=\s*\{(?P<body>[^}]*)\}", source, re.DOTALL
+    )
+    assert match, "DEFAULT_QUALITY not found in main.js"
+    return {
+        fmt: int(value)
+        for fmt, value in re.findall(
+            r"(\w+)\s*:\s*(\d+)", match.group("body")
+        )
+    }
+
+
+def test_default_quality_rests_on_each_encoders_untouched_default() -> None:
+    """The slider's rest position must reproduce each encoder's default.
+
+    DEFAULT_QUALITY is where the thumb parks while nothing is overridden, and
+    the backend maps the same 0-100 slider onto each encoder's own scale. If
+    the two disagree, the thumb sitting at its rest position and the user
+    nudging it one step apply *different* encodes - for Opus, the rest used to
+    be 80 while its 128 kb/s default sits at 50, so the first touch jumped the
+    bitrate from 128k to 166k for no reason the user could see.
+
+    So this is an equality between two independent computations, not a copy of
+    one table: the frontend's rest value, fed through the backend's own
+    mapping, must give the backend's untouched default. JPEG, WebP and HEIF take
+    the slider directly, so their rows are the identity; the rest go through
+    the real CRF / bitrate functions.
+    """
+    rests = _default_quality()
+
+    identity = {"jpg": 90, "webp": 90, "heic": 90, "avif": 80}
+    for fmt, expected in identity.items():
+        assert rests[fmt] == expected, (
+            f"DEFAULT_QUALITY[{fmt!r}] is {rests[fmt]}, but the encoder's "
+            f"untouched quality is {expected}"
+        )
+
+    # MP4/MKV/MOV/AVI default to H.264 (libx264 first in their tables); WebM to
+    # VP9. Each maps the slider onto its CRF scale.
+    for fmt in ("mp4", "mkv", "mov", "avi"):
+        assert x264_crf(rests[fmt]) == x264_crf(None), (
+            f"DEFAULT_QUALITY[{fmt!r}]={rests[fmt]} gives CRF "
+            f"{x264_crf(rests[fmt])}, not the untouched default {x264_crf(None)}"
+        )
+    assert vp9_crf(rests["webm"]) == vp9_crf(None), (
+        f"DEFAULT_QUALITY['webm']={rests['webm']} gives CRF "
+        f"{vp9_crf(rests['webm'])}, not the untouched default {vp9_crf(None)}"
+    )
+
+    assert mp3_quality(rests["mp3"]) == mp3_quality(None), (
+        f"DEFAULT_QUALITY['mp3']={rests['mp3']} gives -q:a "
+        f"{mp3_quality(rests['mp3'])}, not the untouched default {mp3_quality(None)}"
+    )
+    assert opus_bitrate(rests["opus"]) == opus_bitrate(None), (
+        f"DEFAULT_QUALITY['opus']={rests['opus']} gives "
+        f"{opus_bitrate(rests['opus'])}k, not the untouched default "
+        f"{opus_bitrate(None)}k"
+    )
+
+    # The other three video codecs are reachable only through the codec
+    # picker, whose Default entry sends nothing - so no rest position exists
+    # for them, and a row here would be a second source of truth.
+    assert set(rests) <= {"jpg", "webp", "heic", "avif", "mp3", "opus",
+                          "mp4", "mkv", "mov", "avi", "webm"}
+
+    # Every lossy target the slider can show for needs a rest position, and
+    # every uncompressed one must stay out of the table.
+    source = MAIN_JS.read_text(encoding="utf-8")
+    lossy = re.search(
+        r"const LOSSY_TARGETS = new Set\(\[(?P<items>[^\]]*)\]\)", source
+    )
+    assert lossy, "LOSSY_TARGETS not found in main.js"
+    lossy_targets = set(re.findall(r"['\"]([^'\"]+)['\"]", lossy.group("items")))
+    assert lossy_targets == set(rests), (
+        f"LOSSY_TARGETS {sorted(lossy_targets)} and DEFAULT_QUALITY "
+        f"{sorted(rests)} disagree"
+    )
+    for fmt in ("wav", "aiff", "png", "ico", "gif"):
+        assert fmt not in lossy_targets
 
 
 def test_default_target_is_not_avif() -> None:
