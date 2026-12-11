@@ -337,3 +337,13 @@ through as literals. Tested in Git Bash - curl receives exactly two arguments.
 
 - Parity followed the usual contract: the `useFlux.js` mock's outputs/kinds/rings, `TARGET_PREFERENCE` in `main.js` (a missing entry silences the preselect), and `check-donut.js`, which had `['MP3', 'WAV']` hardcoded and now asserts the four-slice ring. No `window.py` change was needed — the native picker lists *inputs*, and these are outputs. pytest 226 → 232.
 
+## 2026-12-11 (version has one pin)
+
+- The version used to be recorded in four places — `pyproject.toml`, `uv.lock`, `src/flux/__init__.py` and a `#define` fallback in `installer/flux.iss` — and every bump was four hand edits that drifted whenever one was missed (the fallback sat at 0.1.0 while the project was at 0.2.0). There is now exactly one pin: `project.version` in `pyproject.toml`, which `uv version --bump` rewrites together with `uv.lock`.
+
+- `flux.__version__` derives instead of declaring: `importlib.metadata` first (present in a venv and in the frozen build, where `flux.spec` now collects it with `copy_metadata("flux")`), then `pyproject.toml` at the repository root — or, in a frozen layout, the copy bundled beside it. The fallback's location is the subtle part: a frozen module's `__file__` sits under `sys._MEIPASS/flux/`, so `<repo>/pyproject.toml` is one *more* level up than in a source checkout, and the resolver probes both depths rather than assuming either. `flux.spec` bundles `pyproject.toml` at the bundle root for that fallback.
+
+- The installer's fallback literal is **gone**. `release.yml` and `test.yml` always pass `/DMyAppVersion`, so the fallback only ever served manual local builds — and a stale one mislabelled them. A missing definition is now a build error (`#error`), which is the honest failure. `release.yml` also dropped its init-version comparison: with one pin there is nothing to compare, and the tag-vs-pyproject check is the whole gate, with the built exe's `--version` smoke test still proving the frozen path.
+
+- Verified: `importlib.metadata` reads 0.6.0 in the venv, and the pyproject fallback resolves 0.6.0 both from a source layout and from a simulated `<_MEIPASS>/flux/` layout with metadata blocked. `tests/test_version.py` now pins the absence of literals as well as their agreement; the packaging test's fallback assertion inverts to "must not exist". pytest 232 → 236.
+

@@ -1,9 +1,12 @@
 """Packaging contracts: installer version, sidecar deployment and CIs.
 
-installer/flux.iss ships a #define fallback for manual local builds, because
-CI always passes /DMyAppVersion and never exercises it - which is how it drifted
-to 0.1.0 while the project was at 0.2.0 and produced a mislabelled
-flux-setup-<ver>.exe for anyone building locally.
+The installer used to carry a #define fallback version for manual local builds.
+CI always passes /DMyAppVersion, so the fallback was never exercised by a
+release - and it drifted to 0.1.0 while the project was at 0.2.0, producing a
+mislabelled flux-setup-<ver>.exe for anyone building locally. The version now
+has one pin (pyproject.toml), the installer takes it from the tag via
+/DMyAppVersion, and a missing definition is a build error rather than a silent
+default. See tests/test_version.py for the pin itself.
 
 The installer must also place ffmpeg.exe beside flux.exe: a frozen
 build resolves the sidecar relative to sys.executable, so an installer that
@@ -27,7 +30,6 @@ from pathlib import Path
 
 import pytest
 
-from flux import __version__
 from flux.services import ffmpeg as ffmpeg_module
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -37,19 +39,25 @@ RELEASE_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "release.yml"
 TEST_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "test.yml"
 
 
-def _iss_fallback_version() -> str:
-    match = re.search(
-        r'#define MyAppVersion "([^"]+)"', ISS.read_text(encoding="utf-8")
+def test_installer_has_no_version_fallback() -> None:
+    """flux.iss must not carry a literal version; the pin lives in pyproject.
+
+    CI always passes /DMyAppVersion, so a fallback would never be exercised by
+    a release - it only ever served manual local builds, and the last one to
+    drift shipped a mislabelled setup. A missing definition now fails the
+    build at ISCC time instead. The compile path with a value supplied is
+    already exercised by test.yml's installer check.
+    """
+    source = ISS.read_text(encoding="utf-8")
+    assert not re.search(
+        r'#define\s+MyAppVersion\s+"[^"]+"', source
+    ), (
+        "installer/flux.iss carries a literal MyAppVersion fallback; the "
+        "version comes from pyproject.toml via the release tag"
     )
-    assert match, "MyAppVersion fallback not found in installer/flux.iss"
-    return match.group(1)
-
-
-def test_installer_fallback_version_matches_the_release() -> None:
-    assert _iss_fallback_version() == __version__, (
-        f"installer/flux.iss falls back to {_iss_fallback_version()!r} but the "
-        f"project is at {__version__!r}; a local build without "
-        "/DMyAppVersion would be mislabelled"
+    assert "#ifndef MyAppVersion" in source
+    assert "#error" in source, (
+        "a missing /DMyAppVersion must fail the build, not default silently"
     )
 
 

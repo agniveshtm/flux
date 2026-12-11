@@ -8,11 +8,14 @@
 ;   ISCC /DMyAppVersion=<x.y.z> installer\flux.iss
 ;     -> dist\flux-setup-<x.y.z>.exe
 ;
-; .github/workflows/release.yml passes the tag version and stages the sidecar.
-; The fallback below only serves manual local builds - keep it in sync with
-; pyproject.toml.
+; There is no fallback version here on purpose. pyproject.toml carries the one
+; pin and `uv version --bump` is the only thing that moves it; a literal
+; fallback in this file is a second pin that drifts whenever the bump misses
+; it, which is exactly how a local build ended up mislabelled. The release
+; workflow passes the value from the tag, and a missing value is a build error
+; rather than a wrong label.
 #ifndef MyAppVersion
-  #define MyAppVersion "0.5.0"
+  #error MyAppVersion is not defined. Pass /DMyAppVersion=<x.y.z> to ISCC - the version comes from the release tag (see .github/workflows/release.yml), and pyproject.toml's pin is what the tag is checked against.
 #endif
 
 #define MyAppName "Flux"

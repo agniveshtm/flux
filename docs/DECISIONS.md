@@ -391,3 +391,37 @@
   ever grows a per-machine backend requirement, that has to wait for the first
   paint to become asynchronous first (e.g. a splash), not the other way round.
 
+
+## 2026-12-11 — The version has one pin, in pyproject.toml
+
+- **Decision:** `project.version` in `pyproject.toml` is the only place the
+  version is written down. `flux.__version__` derives it (installed distribution
+  metadata first, then `pyproject.toml`); `flux.spec` copies the metadata into
+  the bundle with `copy_metadata("flux")` and bundles `pyproject.toml` beside
+  it as a fallback; `installer/flux.iss` takes `/DMyAppVersion` from the release
+  tag and has no literal fallback; the release workflow checks the tag against
+  pyproject and smoke-tests the frozen exe's `--version`.
+- **Alternatives:** keep four literals and a test that they agree (the state
+  before this — it caught drift only after the fact, and the installer fallback
+  had already drifted once to 0.1.0); generate a `_version.py` at build time
+  from pyproject, which adds a codegen step for what metadata already provides;
+  read pyproject.toml at runtime in the frozen build *only*, which would make
+  the source checkout take a different path from the shipped one.
+- **Why:** `uv version --bump` already rewrites pyproject.toml and `uv.lock`
+  together, so the manual work was only ever the other three copies — and the
+  one actually shipped was the render that could drift silently, because CI
+  always passes `/DMyAppVersion` and never exercised the fallback. Removing pins
+  rather than policing them eliminates the drift class instead of detecting it.
+  The two resolution paths (metadata, pyproject) are both derived from the same
+  pin, so which one answers is unobservable; what matters is that there is one
+  writer.
+- **Consequence:** a manual installer build now *requires* an explicit
+  `/DMyAppVersion` and fails at ISCC time without one, rather than silently
+  mislabelling itself — the documented local-build command passes it, and the
+  fallback this replaces is gone. `tests/test_version.py` pins the absence of
+  literals in `__init__.py`, `flux.iss` and the spec's fallback inputs, so
+  reintroducing a pin fails a test instead of waiting for the next bump to
+  notice. The frozen metadata path is verified in a source checkout and by
+  simulating the `<_MEIPASS>/flux/` layout; it still depends on `copy_metadata`
+  remaining in `flux.spec`, which that same test pins.
+

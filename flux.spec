@@ -15,7 +15,7 @@
 # artifacts are published by .github/workflows/release.yml on every v* tag.
 
 import os
-from PyInstaller.utils.hooks import collect_submodules
+from PyInstaller.utils.hooks import copy_metadata, collect_submodules
 
 # pywebview resolves its platform backend by name at runtime (webview.util
 # picks winforms/edgechromium/etc. after startup), so static analysis alone
@@ -79,6 +79,13 @@ a = Analysis(
         # sides in sync; tests/test_main.py pins the contract.
         ("src/flux/frontend", "flux/frontend"),
         ("src/flux/assets", "flux/assets"),
+        # pyproject.toml carries the single version pin. Bundling it keeps the
+        # frozen build's fallback readable when no distribution metadata is
+        # present (e.g. a build made before copy_metadata started being
+        # collected, or with metadata stripped). The copy_metadata call below
+        # is the primary path; this is the belt and braces behind it.
+        ("pyproject.toml", "."),
+        *copy_metadata("flux"),
     ],
     hiddenimports=hiddenimports,
     hookspath=[],
