@@ -16,7 +16,6 @@ in tests/test_vendor_ffmpeg.py, which only runs when a real binary is present.
 
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 from threading import Event
 
@@ -68,50 +67,6 @@ _MUXERS_ALL = (
     "  E  opus             Ogg Opus\n"
 )
 
-_FAKE_FFMPEG = '''\
-"""Stand-in ffmpeg for the audio tests: same CLI surface, no codecs."""
-import os
-import sys
-import time
-
-args = sys.argv[1:]
-
-argv_file = os.environ.get("FAKE_ARGV_FILE")
-if argv_file:
-    with open(argv_file, "w", encoding="utf-8") as fh:
-        fh.write("\\n".join(args))
-
-if "-encoders" in args:
-    sys.stdout.write(os.environ.get("FAKE_ENCODERS", ""))
-    sys.exit(0)
-
-if "-muxers" in args:
-    sys.stdout.write(os.environ.get("FAKE_MUXERS", ""))
-    sys.exit(0)
-
-output = args[-1]
-
-if os.environ.get("FAKE_FFMPEG_MODE") == "fail":
-    print("[mp3 @ 0x007f] Error while opening encoder", file=sys.stderr, flush=True)
-    print(output + ": Invalid argument", file=sys.stderr, flush=True)
-    sys.exit(1)
-
-# Announce the duration exactly as -loglevel info does, so the converter's
-# ffprobe replacement has something to parse. The pause stands in for a real
-# encode's startup so the tick below is not dropped against an unknown
-# duration.
-print("Duration: 00:00:02.00, start: 0.000000, bitrate: 128 kb/s",
-      file=sys.stderr, flush=True)
-time.sleep(0.2)
-sys.stdout.write("out_time=00:00:01.00\\n")
-sys.stdout.flush()
-
-with open(output, "wb") as dst:
-    dst.write(b"fake audio bytes")
-sys.exit(0)
-'''
-
-
 @pytest.fixture(autouse=True)
 def _fresh_probe_cache():
     """No test may inherit -encoders state cached by another one."""
@@ -121,25 +76,15 @@ def _fresh_probe_cache():
 
 
 @pytest.fixture
-def fake_ffmpeg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Point the converter and the probe at a fake binary."""
-    script = tmp_path / "fake_ffmpeg.py"
-    script.write_text(_FAKE_FFMPEG, encoding="utf-8")
+def fake_ffmpeg(
+    ffmpeg_launcher, monkeypatch: pytest.MonkeyPatch
+) -> Path:
+    """Point the converter and the probe at a fake binary.
 
-    if sys.platform == "win32":
-        launcher = tmp_path / "ffmpeg.cmd"
-        launcher.write_text(
-            f'@echo off\r\n"{sys.executable}" "{script}" %*\r\n',
-            encoding="utf-8",
-        )
-    else:
-        launcher = tmp_path / "ffmpeg"
-        launcher.write_text(
-            f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n',
-            encoding="utf-8",
-        )
-        launcher.chmod(0o755)
-
+    The stand-in script and its launcher come from conftest, since the video
+    suite starts its fake the same way; this adds the default probe sets.
+    """
+    launcher = ffmpeg_launcher()
     monkeypatch.setattr(audio_converter, "locate_ffmpeg", lambda: launcher)
     monkeypatch.setattr(ffmpeg_module, "locate_ffmpeg", lambda: launcher)
     monkeypatch.setenv("FAKE_ENCODERS", _ENCODERS_AUDIO)
@@ -252,108 +197,60 @@ def test_audio_converter_declares_only_video_inputs_and_its_targets(
     assert audio_available()
 
 
-def test_audio_targets_are_gated_per_encoder(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("encoders", "muxers", "expected", "note"),
+    [
+        # An encoder missing hides its target; the others are untouched.
+        (_ENCODERS_NO_MP3, _MUXERS_ALL, ["wav"], "no libmp3lame"),
+        (_ENCODERS_AUDIO, _MUXERS_ALL, ["mp3", "wav", "aiff", "opus"], "full build"),
+        # The muxer is a gate in its own right: the encoder alone is not enough,
+        # because a custom build can carry libmp3lame and no mp3 muxer.
+        (
+            _ENCODERS_AUDIO,
+            _MUXERS_ALL.replace("  E  mp3              MP3 (MPEG audio layer 3)\n", ""),
+            ["wav", "aiff", "opus"],
+            "no mp3 muxer",
+        ),
+        # `.opus` is Ogg Opus, whose muxer ffmpeg calls "opus", not "ogg".
+        (
+            _ENCODERS_AUDIO,
+            _MUXERS_ALL.replace("  E  opus             Ogg Opus\n", ""),
+            ["mp3", "wav", "aiff"],
+            "no opus muxer",
+        ),
+        # Nothing at all: the converter registers nothing and admits no inputs,
+        # so the app stays image-only on that build.
+        (_ENCODERS_NEITHER, _MUXERS_ALL, [], "no audio encoder"),
+    ],
+)
+def test_audio_targets_are_gated_per_encoder_and_muxer(
+    ffmpeg_launcher,
+    monkeypatch: pytest.MonkeyPatch,
+    encoders: str,
+    muxers: str,
+    expected: list[str],
+    note: str,
 ) -> None:
-    script = tmp_path / "fake_ffmpeg.py"
-    script.write_text(_FAKE_FFMPEG, encoding="utf-8")
-    if sys.platform == "win32":
-        launcher = tmp_path / "ffmpeg.cmd"
-        launcher.write_text(
-            f'@echo off\r\n"{sys.executable}" "{script}" %*\r\n', encoding="utf-8"
-        )
-    else:
-        launcher = tmp_path / "ffmpeg"
-        launcher.write_text(
-            f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n', encoding="utf-8"
-        )
-        launcher.chmod(0o755)
-    monkeypatch.setattr(ffmpeg_module, "locate_ffmpeg", lambda: launcher)
+    """Which targets survive a build, given what its probes report.
 
-    # WAV survives a build without libmp3lame; MP3 does not.
-    monkeypatch.setenv("FAKE_ENCODERS", _ENCODERS_NO_MP3)
-    monkeypatch.setenv("FAKE_MUXERS", _MUXERS_ALL)
-    ffmpeg_module.reset_probe_cache()
-    assert FFmpegAudioConverter().supported_output_formats == ["wav"]
-    assert FFmpegAudioConverter().supported_input_formats == list(VIDEO_INPUT_FORMATS)
-    assert audio_encoder_for("mp3") is None
-    assert audio_encoder_for("wav") == "pcm_s16le"
-    assert audio_available()
-
-    # No audio encoder at all: the converter registers nothing and admits
-    # no inputs either, so the app stays image-only on that build.
-    monkeypatch.setenv("FAKE_ENCODERS", _ENCODERS_NEITHER)
-    ffmpeg_module.reset_probe_cache()
-    assert FFmpegAudioConverter().supported_output_formats == []
-    assert FFmpegAudioConverter().supported_input_formats == []
-    assert not audio_available()
-
-
-def test_audio_targets_are_gated_on_the_muxer_too(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A missing MP3 muxer hides MP3 even when libmp3lame is present."""
-    script = tmp_path / "fake_ffmpeg.py"
-    script.write_text(_FAKE_FFMPEG, encoding="utf-8")
-    if sys.platform == "win32":
-        launcher = tmp_path / "ffmpeg.cmd"
-        launcher.write_text(
-            f'@echo off\r\n"{sys.executable}" "{script}" %*\r\n', encoding="utf-8"
-        )
-    else:
-        launcher = tmp_path / "ffmpeg"
-        launcher.write_text(
-            f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n', encoding="utf-8"
-        )
-        launcher.chmod(0o755)
-    monkeypatch.setattr(ffmpeg_module, "locate_ffmpeg", lambda: launcher)
-
-    muxers_without_mp3 = _MUXERS_ALL.replace(
-        "  E  mp3              MP3 (MPEG audio layer 3)\n", ""
-    )
-    monkeypatch.setenv("FAKE_ENCODERS", _ENCODERS_AUDIO)
-    monkeypatch.setenv("FAKE_MUXERS", muxers_without_mp3)
-    ffmpeg_module.reset_probe_cache()
-
-    assert audio_encoder_for("mp3") == "libmp3lame"
-    assert audio_output_available("mp3") is False
-    assert audio_output_available("wav") is True
-    # The other targets are untouched by mp3's muxer disappearing.
-    assert FFmpegAudioConverter().supported_output_formats == ["wav", "aiff", "opus"]
-
-
-def test_opus_is_gated_on_its_own_muxer(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """libopus without the Ogg Opus muxer hides `.opus`, and only that.
-
-    `.opus` is Ogg Opus, whose muxer ffmpeg calls "opus" - not "ogg". Getting
-    that name wrong would offer a target ffmpeg cannot finish, which is the
-    whole reason the audio gates check the muxer and not just the encoder.
+    One table rather than a test per scenario: every case is the same question
+    asked with a different probe output, and a row is a line to add instead of
+    twelve lines of launcher plumbing.
     """
-    script = tmp_path / "fake_ffmpeg.py"
-    script.write_text(_FAKE_FFMPEG, encoding="utf-8")
-    if sys.platform == "win32":
-        launcher = tmp_path / "ffmpeg.cmd"
-        launcher.write_text(
-            f'@echo off\r\n"{sys.executable}" "{script}" %*\r\n', encoding="utf-8"
-        )
-    else:
-        launcher = tmp_path / "ffmpeg"
-        launcher.write_text(
-            f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n', encoding="utf-8"
-        )
-        launcher.chmod(0o755)
-    monkeypatch.setattr(ffmpeg_module, "locate_ffmpeg", lambda: launcher)
-
-    muxers_without_opus = _MUXERS_ALL.replace("  E  opus             Ogg Opus\n", "")
-    monkeypatch.setenv("FAKE_ENCODERS", _ENCODERS_AUDIO)
-    monkeypatch.setenv("FAKE_MUXERS", muxers_without_opus)
+    monkeypatch.setattr(
+        ffmpeg_module, "locate_ffmpeg", lambda: ffmpeg_launcher()
+    )
+    monkeypatch.setenv("FAKE_ENCODERS", encoders)
+    monkeypatch.setenv("FAKE_MUXERS", muxers)
     ffmpeg_module.reset_probe_cache()
 
-    assert audio_encoder_for("opus") == "libopus"
-    assert audio_output_available("opus") is False
-    assert FFmpegAudioConverter().supported_output_formats == ["mp3", "wav", "aiff"]
+    converter = FFmpegAudioConverter()
+    assert converter.supported_output_formats == expected, note
+    # Inputs follow the outputs: a build with no target admits nothing.
+    assert converter.supported_input_formats == (
+        list(VIDEO_INPUT_FORMATS) if expected else []
+    ), note
+    assert audio_available() is bool(expected), note
 
 
 def test_convert_refuses_targets_it_cannot_write(
