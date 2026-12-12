@@ -29,6 +29,11 @@ from pathlib import Path
 
 from flux.converter import normalize_format
 from flux.services.audio_converter import mp3_quality, opus_bitrate
+from flux.services.documents import (
+    MARKDOWN_INPUT_FORMATS,
+    MARKDOWN_OUTPUT_FORMATS,
+    markdown_available,
+)
 from flux.services.ffmpeg import (
     AUDIO_OUTPUT_FORMATS,
     VIDEO_INPUT_FORMATS,
@@ -64,6 +69,18 @@ def _available_audio_outputs() -> list[str]:
     return [
         fmt for fmt in AUDIO_OUTPUT_FORMATS if audio_encoder_for(fmt) is not None
     ]
+
+
+def _available_document_outputs() -> list[str]:
+    """The document targets this build can write, in matrix order.
+
+    Gated on the Markdown renderer the same way the video rows are gated on
+    ffmpeg: the converter declares no formats without it, so the backend list
+    shrinks and the static mock has to be trimmed to match.
+    """
+    if not markdown_available():
+        return []
+    return list(MARKDOWN_OUTPUT_FORMATS)
 
 
 def _strip_unavailable_from_mock(items: list[str]) -> list[str]:
@@ -166,6 +183,17 @@ def test_frontend_mock_matches_backend_formats() -> None:
         inputs = [item for item in inputs if item not in VIDEO_INPUT_FORMATS]
         outputs = _strip_unavailable_from_mock(outputs)
 
+    if markdown_available():
+        # Markdown is gated on a bundled library rather than an external
+        # binary, so in a normal checkout it is always present - but the rule
+        # is the same one, and the branch keeps this test honest on a build
+        # with the dependency removed.
+        expected_inputs += list(MARKDOWN_INPUT_FORMATS)
+        expected_outputs += _available_document_outputs()
+    else:
+        inputs = [item for item in inputs if item not in MARKDOWN_INPUT_FORMATS]
+        outputs = [item for item in outputs if item not in MARKDOWN_OUTPUT_FORMATS]
+
     assert inputs == expected_inputs
     assert outputs == expected_outputs
 
@@ -220,11 +248,17 @@ def test_frontend_mock_kinds_match_the_backend() -> None:
         expected_values.add("video")
     if audio_outputs:
         expected_values.add("audio")
+    document_outputs = _available_document_outputs()
+    expected_outputs |= set(document_outputs)
+    if document_outputs:
+        expected_values.add("document")
 
     # A format this build cannot write is stripped from the static mock side.
     unavailable = (
         set(VIDEO_OUTPUT_FORMATS) - set(video_outputs)
-    ) | (set(AUDIO_OUTPUT_FORMATS) - set(audio_outputs))
+    ) | (set(AUDIO_OUTPUT_FORMATS) - set(audio_outputs)) | (
+        set(MARKDOWN_OUTPUT_FORMATS) - set(document_outputs)
+    )
     kinds = {fmt: kind for fmt, kind in kinds.items() if fmt not in unavailable}
 
     assert set(kinds) == expected_outputs, (
@@ -239,13 +273,15 @@ def test_frontend_mock_kinds_match_the_backend() -> None:
         assert kinds[fmt] == "video", f"{fmt} must be grouped as a video format"
     for fmt in audio_outputs:
         assert kinds[fmt] == "audio", f"{fmt} must be grouped as an audio format"
+    for fmt in document_outputs:
+        assert kinds[fmt] == "document", f"{fmt} must be grouped as a document format"
 
 
 def test_picker_offers_every_supported_input_format() -> None:
     # pickFiles is what puts a file into the list, so a format missing from its
     # filter can never be selected through the native picker at all. The filter
-    # is now two static entries (images and videos), so the regex has to read
-    # past the first entry's closing paren instead of stopping there.
+    # is a list of static entries (images, videos, documents), so the regex has
+    # to read past the first entry's closing paren instead of stopping there.
     source = WINDOW.read_text(encoding="utf-8")
     match = re.search(
         r"file_types=\((?P<patterns>.*?)\n\s+\),", source, re.DOTALL
@@ -253,7 +289,7 @@ def test_picker_offers_every_supported_input_format() -> None:
     assert match, "pickFiles file_types filter not found"
 
     patterns = match.group("patterns")
-    for fmt in (*INPUT_FORMATS, *VIDEO_INPUT_FORMATS):
+    for fmt in (*INPUT_FORMATS, *VIDEO_INPUT_FORMATS, *MARKDOWN_INPUT_FORMATS):
         assert f"*.{fmt}" in patterns, f"pickFiles filter is missing *.{fmt}"
 
 
@@ -572,14 +608,22 @@ def test_mock_rings_match_the_backend_registry() -> None:
         rings["image"] = [fmt for fmt in rings["image"] if fmt != "heic"]
     rings["video"] = [fmt for fmt in rings.get("video", []) if fmt in video_outputs or fmt == "gif"]
     rings["audio"] = [fmt for fmt in rings.get("audio", []) if fmt in audio_outputs]
+    document_outputs = _available_document_outputs()
+    rings["document"] = [
+        fmt for fmt in rings.get("document", []) if fmt in document_outputs
+    ]
 
     expected_kinds = {"image", "video"}
     if audio_outputs:
         expected_kinds.add("audio")
+    if document_outputs:
+        expected_kinds.add("document")
     if not video_outputs:
         rings["video"] = []
     if not audio_outputs:
         rings.pop("audio", None)
+    if not document_outputs:
+        rings.pop("document", None)
 
     assert set(rings) == expected_kinds, f"unexpected rings: {sorted(rings)}"
     assert sorted(rings["image"]) == sorted(backend["image"]), (
@@ -593,6 +637,11 @@ def test_mock_rings_match_the_backend_registry() -> None:
         assert sorted(rings["audio"]) == sorted(backend["audio"]), (
             f"mock audio ring {sorted(rings['audio'])} != "
             f"backend {sorted(backend['audio'])}"
+        )
+    if document_outputs:
+        assert sorted(rings["document"]) == sorted(backend["document"]), (
+            f"mock document ring {sorted(rings['document'])} != "
+            f"backend {sorted(backend['document'])}"
         )
 
     every_output = set()

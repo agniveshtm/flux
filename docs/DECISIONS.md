@@ -493,3 +493,34 @@
   than being discovered by a user who expected eleven files. When 3.3 adds
   one-to-many, it changes the result contract once, for all families, with its
   own tests — rather than smuggling a list into `outputs` now.
+
+## 2026-12-12 — Markdown ships first, and `pypdfium2` waits for PDF
+
+- **Decision:** Phase 3.0 ships the document family with the Markdown half only
+  (`md → HTML`, `md → TXT`) and adds one dependency, `mistune`. `pypdfium2`
+  becomes a dependency in 3.1, alongside the first PDF conversion.
+- **Alternatives:** add both libraries now so the family's dependencies land in
+  one commit (the original plan, and what #48 asks for); or ship 3.0 as
+  infrastructure with no formats at all, registering a `DocumentConverter` whose
+  `supported_output_formats` is empty until 3.1.
+- **Why:** both alternatives fail on the same point — a converter with no
+  outputs cannot register against anything. `ConverterRegistry.register()` maps
+  *output formats* to converters, so an empty converter is absent from the
+  matrix, unreachable from the UI, and leaves the donut's document ring empty;
+  the ring, picker and parity work the subphase exists to do would all be
+  unsatisfiable, and the class would be speculative structure awaiting a caller.
+  Adding `pypdfium2` early has the opposite problem: 8.14 MB (7.5 MB of it
+  `pdfium.dll`) that nothing imports, shipped for a conversion that does not
+  exist yet — and this is a project that dropped a CSS engine rather than bundle
+  GTK. The Markdown slice costs **42 KB in the frozen bundle** (26 modules,
+  144 KB of source, PYZ-compressed) and makes every part of 3.0 observable.
+- **Consequence:** 3.0 is a shippable increment rather than a foundations
+  commit, and #49 inherits the PDF dependency plus `hook-pypdfium2_raw`. The
+  measured bundle cost comes from the build's own TOC, not from the dependency's
+  wheel size: the earlier 8.39 MB / 3.20 MB estimates described the *full*
+  family including PDF, and are still the numbers 3.1 should land near. The
+  renderer's import must stay a literal statement inside a function (PyInstaller
+  can see that) and must not be a module-scope import (the gate needs to answer
+  without it) — both are pinned, because neither failure is visible in a test
+  that only converts a file.
+

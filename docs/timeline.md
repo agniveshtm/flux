@@ -373,3 +373,21 @@ through as literals. Tested in Git Bash - curl receives exactly two arguments.
 
 - Each subphase is tracked as its own issue — #48, #49, #50, #51 — cross-linked, with 3.0 carrying the other three as a task list and the PRD's status column naming them. Same reasoning that put the PWA in #42: "what is left" is one honest list rather than a hint in Non-Goals.
 
+## 2026-12-12 (Phase 3.0 shipped: Markdown to HTML and plain text)
+
+- **Documents are a real family now.** `DocumentConverter` registered against the existing `BaseConverter` with `kind="document"`, no interface change — the third backend the registry was built to take. Markdown converts to HTML (standalone file, CSS inlined) and to plain text (the same parse, walked for text), through the shared `convert_files()` batch loop, so unique naming and cleanup-on-failure are the behaviour images and video already have.
+
+- **One dependency, deliberately, not two.** `mistune` only — `pypdfium2` waits for 3.1. An empty converter could not register against anything (`register()` maps *output formats*), so "foundations only" would have been structure awaiting a caller, and shipping the PDF engine early would have been 8.14 MB that nothing imports. The Markdown slice makes every part of the subphase observable, and it costs **42 KB** in the frozen bundle: 26 modules, 144 KB of source, PYZ-compressed, all 12 plugin modules collected. Measured from the build's own TOC, because pure-Python modules live inside the appending archive and never appear as files under `dist/`.
+
+- **The gate answers without importing.** `markdown_available()` uses `importlib.util.find_spec`, so the app knows whether document formats exist without loading the renderer; the import happens in the renderer, on the first conversion. Pinned by a subprocess test asserting `mistune` is not in `sys.modules` after `flux.window` is imported — a module-scope import would have looked fine in every conversion test and slowed the launch path silently.
+
+- **Raw HTML is escaped.** `mistune` passes `<script>` and `<img onerror=...>` through by default (verified before writing the code). Flux is itself a WebView with `FluxAPI` bound, so HTML output shows the tags as text and TXT drops them outright. A converted document is never loaded into the app's own page.
+
+- **The donut's ring set is derived, not listed.** `supported_output_rings` used to start from a literal `{"image": [], "video": []}`, which no third family could join; it now comes from the converters' kinds. The donut needed no code change — it already cycled whatever rings it was given — so this was `TARGET_PREFERENCE`, the `useFlux.js` mock, the native picker entry and a new document-ring cycle in `check-donut.js` (plus explicit `Document`/`DOC` labels where the fallback used to infer them).
+
+- **Two bugs the tests did not catch until the output was read.** mistune's AST puts the header cells directly under `table_head` with no `table_row` wrapper, so a header rendered as `AB` instead of `A | B`; and `task_lists` renames `list_item` to `task_list_item`, so a checklist glued itself to the block after it (`doneprint(1)`). Both are now pinned by the text-rendering test, which asserts a table row, a heading and a code block each land on their own line.
+
+- Packaging needed no spec work: `pyinstaller-hooks-contrib` already ships `hook-mistune`, which collects `mistune.plugins` because mistune ≥ 3.0 loads them indirectly. What is pinned instead is the property that lets the hook reach the package — a **literal in-function import** (a dynamic import is invisible to PyInstaller's analysis, and the frozen app would offer document formats with no renderer behind them) and no module-scope import. Verified falsifiable: swapping in `importlib.import_module` fails the pin.
+
+- Tests 243 → 258 (15 document-converter/packaging tests, three parity tests extended for the fourth kind), `check-frontend` and all seven UI checks green, and the frozen exe still smoke-tests at `flux 0.6.0`. Falsification was the rule throughout: removing `escape=True`, restoring the old ring literal, and downgrading the import to dynamic each produced a failing test before the fix went back in.
+

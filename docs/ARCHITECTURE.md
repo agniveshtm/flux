@@ -307,28 +307,38 @@ class BaseConverter(ABC):
 
 ### Document pipeline (Phase 3)
 
-`documents_converter.py` is a third `BaseConverter` with `kind="document"`,
-registered exactly like the other two: it declares its outputs, the registry
-picks the writer, and `supported_targets_by_input` derives the matrix. Nothing
-in the plumbing is document-aware.
+`documents.py` holds the gate and the renderers; `documents_converter.py` is a
+third `BaseConverter` with `kind="document"`, registered exactly like the other
+two: it declares its outputs, the registry picks the writer, and
+`supported_targets_by_input` derives the matrix. Nothing in the plumbing is
+document-aware.
+
+Phase 3.0 ships the Markdown half; the rest is later subphases:
 
 ```
-.md/.markdown ── mistune ──► HTML (escaped, CSS inlined)
-                        └──► AST walk ──► TXT
+.md/.markdown ── mistune ──► HTML (escaped, CSS inlined)        ── shipped
+                        └──► AST walk ──► TXT                    ── shipped
                         └──► HTML ──► WebView2 PrintToPdfAsync ──► PDF   (3.2)
 
-.pdf ── pypdfium2 textpage ──► TXT
+.pdf ── pypdfium2 textpage ──► TXT                              ── 3.1
                           └──► (3.2) structure inference ──► MD
-
-.pdf ── pypdfium2 page.render(scale=2) ──► PIL ──► image converter's pipeline
+     ── pypdfium2 page.render(scale=2) ──► PIL ──► image pipeline ── 3.1
 ```
 
 The two families share nothing but the batch loop in `convert_files()`, which is
 why they are separate subphases: markdown is a parse, PDF input is a rasterise
-or an extract, and PDF *output* is a rendering engine.
+or an extract, and PDF *output* is a rendering engine. That is also why
+`pypdfium2` is not a dependency yet — an 8 MB library that nothing imports is
+weight without behaviour.
 
 Rules this pipeline has to keep:
 
+- **The gate answers without importing.** Availability is probed with
+  `importlib.util.find_spec`, so the app decides whether document formats exist
+  before anything is rendered and the renderer stays off the startup path. The
+  import itself is a **literal statement inside a function**, because that is
+  what PyInstaller's bytecode analysis can see; a dynamic import would leave the
+  frozen bundle without a renderer. Both facts are pinned by tests.
 - **One writer per output format.** `ConverterRegistry.register()` raises on a
   duplicate, so the document converter cannot also write `png`. PDF → image is
   instead an extra **input** on the *image* converter — the same construction it
@@ -360,8 +370,8 @@ The app's runtime dependencies are deliberately minimal (Architecture decision 3
 | `pillow` | Image decode/encode | AVIF ships inside Pillow ≥ 11.3 — no extra cost |
 | `pillow-heif` | HEIF/HEIC decode/encode | 2.32 MB; registers a Pillow opener. Capability-gated so a build without it still runs. |
 | `pywebview` | Desktop shell | Platform backend resolved at runtime |
-| `pypdfium2` | PDF text extraction and page rasterisation | Phase 3. 8.14 MB (7.5 MB of it `pdfium.dll`). BSD-3 over Apache-2.0 PDFium. Capability-gated. |
-| `mistune` | Markdown parse → HTML / AST | Phase 3. 0.25 MB, BSD-3. Tables, task lists and footnotes are plugins inside the package. Capability-gated. |
+| `mistune` | Markdown parse → HTML / AST | Phase 3.0. 0.25 MB on disk, **42 KB in the frozen bundle** (PYZ-compressed, plugin modules included). BSD-3. Capability-gated, and imported lazily — the gate answers with `find_spec`. |
+| `pypdfium2` | PDF text extraction and page rasterisation | Phase **3.1**, not yet a dependency. 8.14 MB (7.5 MB of it `pdfium.dll`). BSD-3 over Apache-2.0 PDFium. Deferred because nothing imports it until a PDF conversion exists. |
 
 **In-process third-party code is a licence boundary, not just a size one.**
 `ffmpeg` is GPLv3 and stays a *subprocess* (argv and pipes), so the GPL reaches
@@ -428,7 +438,8 @@ flux/
 │   │   ├── image_converter.py  # PillowImageConverter (+ video→stills/GIF)
 │   │   ├── video_converter.py  # FFmpegVideoConverter (MP4/WebM/MKV/MOV/AVI)
 │   │   ├── audio_converter.py  # FFmpegAudioConverter (MP3/WAV/AIFF/Opus from clips)
-│   │   ├── documents_converter.py  # DocumentConverter (md/pdf, Phase 3)
+│   │   ├── documents.py        # Markdown gate (find_spec) + renderers
+│   │   ├── documents_converter.py  # DocumentConverter (md -> html/txt; pdf in 3.1)
 │   │   └── updater.py         # GitHub release check + installer download
 │   ├── assets/                 # favicons, logos
 │       └── frontend/               # Vue 3 + Tailwind (vendored)

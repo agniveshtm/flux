@@ -313,12 +313,12 @@ window.Flux.FormatDonut = {
     // (capitalised, first three letters in the hub) rather than vanishing,
     // so a future converter needs no frontend change to be usable.
     kindWord(kind) {
-      const known = { image: 'Image', video: 'Video', audio: 'Audio' };
+      const known = { image: 'Image', video: 'Video', audio: 'Audio', document: 'Document' };
       return known[kind] || String(kind || '').slice(0, 1).toUpperCase()
         + String(kind || '').slice(1);
     },
     kindAbbreviation(kind) {
-      const known = { image: 'IMG', video: 'VID', audio: 'AUD' };
+      const known = { image: 'IMG', video: 'VID', audio: 'AUD', document: 'DOC' };
       return known[kind] || String(kind || '').slice(0, 3).toUpperCase();
     },
     // A stable per-format hue, seeded by the format's name and spread by
