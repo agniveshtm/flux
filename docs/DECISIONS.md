@@ -442,9 +442,11 @@
   reason `cairosvg` was excluded in Phase 1.3; a Python typesetter
   (`reportlab` +5.24 MB, or +19 MB once font embedding brings `fonttools`);
   and the `debug=True` CDP port that `scripts/ui/check-*.js` drives.
-- **Why:** the size is not the deciding factor — 8.39 MB is 18% of a 46.2 MiB
-  installer and smaller than the 21.6 MB `libx265-217.dll` already shipped for
-  HEIC encoding alone. What decides it is **licence reach and process
+- **Why:** the size is not the deciding factor — 8.39 MB of payload is only
+  **3.20 MB compressed** (measured through LZMA2, which is what the installer
+  does), so it costs the download about +3 MB on a 46.2 MiB installer, and it is
+  smaller than the 21.6 MB `libx265-217.dll` already shipped for HEIC encoding
+  alone. What decides it is **licence reach and process
   boundary**. `ffmpeg` is GPLv3 and Flux keeps it at arm's length as a
   subprocess over argv and pipes; a Python PDF engine is *imported into the
   process*, so the same GPL or AGPL in a library would make Flux itself a

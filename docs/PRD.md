@@ -50,10 +50,10 @@ choices are argued in DECISIONS 2026-12-12.
 
 | Subphase | Scope | Status |
 | --- | --- | --- |
-| 3.0 Foundations | `DocumentConverter`, pypdfium2 + mistune, capability gating, third donut ring, packaging pin | **Not started** |
-| 3.1 Markdown and PDF in | md → HTML, md → TXT; PDF → TXT; PDF → first page as any image format | **Not started** |
-| 3.2 Rendering and structure | md → PDF through WebView2's print engine; PDF → MD with inferred structure | **Not started** |
-| 3.3 Widening (candidate) | DOCX/HTML/EPUB inputs, one-input-many-outputs for multi-page PDF | **Candidate** |
+| 3.0 Foundations | `DocumentConverter`, pypdfium2 + mistune, capability gating, third donut ring, packaging pin | **Not started** — #48 |
+| 3.1 Markdown and PDF in | md → HTML, md → TXT; PDF → TXT; PDF → first page as any image format | **Not started** — #49 |
+| 3.2 Rendering and structure | md → PDF through WebView2's print engine; PDF → MD with inferred structure | **Not started** — #50 |
+| 3.3 Widening (candidate) | DOCX/HTML/EPUB inputs, one-input-many-outputs for multi-page PDF | **Candidate** — #51 |
 
 ## Phase 1.1 — Format support
 
@@ -337,11 +337,16 @@ existing `BaseConverter`, two runtime dependencies, capability gating, a third
 ring on the format donut, and the packaging pin.
 
 - **Dependency posture** — `pypdfium2` (8.14 MB unpacked, BSD-3 wrapper over
-  Apache-2.0 PDFium) and `mistune` (0.25 MB, BSD-3), a **measured** 8.39 MB
-  addition on a 46.2 MiB installer. Both are permissive and both are *imported
-  into the process*, which is exactly why AGPL `PyMuPDF` (60 MB) is rejected
-  while GPL `ffmpeg` is acceptable as a subprocess (DECISIONS 2026-12-12).
-  This is the first phase whose dependency is in-process third-party C code.
+  Apache-2.0 PDFium) and `mistune` (0.25 MB, BSD-3), a **measured** 8.39 MB of
+  payload — and **3.20 MB compressed**, measured with LZMA2, because the
+  installer compresses the payload rather than shipping it raw. On a 46.2 MiB
+  installer that is roughly +3 MB, so the app stays the size it was: the
+  document phase costs less than the `libx265-217.dll` pillow-heif already
+  ships. Both are permissive and both are *imported into the process*, which is
+  exactly why AGPL `PyMuPDF` (60 MB) is rejected while GPL `ffmpeg` is
+  acceptable as a subprocess (DECISIONS 2026-12-12). This is the first phase
+  whose dependency is in-process third-party C code — and it must be imported
+  **on first use, not at startup**, so the app's launch path is unchanged.
 - **Capability gating stays the rule** — the formats exist only when the
   libraries import, so a build without them is the image/video app it was, and
   the whole suite still runs with neither installed.
