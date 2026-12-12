@@ -425,3 +425,69 @@
   simulating the `<_MEIPASS>/flux/` layout; it still depends on `copy_metadata`
   remaining in `flux.spec`, which that same test pins.
 
+
+## 2026-12-12 — Documents ship pypdfium2 + mistune, and markdown → PDF is WebView2's print engine
+
+- **Decision:** Phase 3's document support depends on exactly two new runtime
+  packages — `pypdfium2` (PDF read + render) and `mistune` (markdown read) — a
+  measured 8.39 MB unpacked. Markdown → PDF is produced by WebView2's
+  `PrintToPdfAsync` on a hidden second window, adding no dependency at all.
+  `reportlab`, `fpdf2`, `WeasyPrint`, `pdfminer.six`, `PyMuPDF`, `html2text`
+  and `pypandoc-binary` are all rejected.
+- **Alternatives:** `pypdf` (1.79 MB, pure Python) or `pdfminer.six` (8.16 MB)
+  for text only — both cheaper or equal, and neither can draw a page, which is
+  the feature that makes PDF support worth having; `PyMuPDF` (60 MB) for the
+  best extraction available, rejected on size *and* licence; `WeasyPrint` for
+  HTML → PDF, pure Python on PyPI but requiring native Pango/Cairo, the same
+  reason `cairosvg` was excluded in Phase 1.3; a Python typesetter
+  (`reportlab` +5.24 MB, or +19 MB once font embedding brings `fonttools`);
+  and the `debug=True` CDP port that `scripts/ui/check-*.js` drives.
+- **Why:** the size is not the deciding factor — 8.39 MB is 18% of a 46.2 MiB
+  installer and smaller than the 21.6 MB `libx265-217.dll` already shipped for
+  HEIC encoding alone. What decides it is **licence reach and process
+  boundary**. `ffmpeg` is GPLv3 and Flux keeps it at arm's length as a
+  subprocess over argv and pipes; a Python PDF engine is *imported into the
+  process*, so the same GPL or AGPL in a library would make Flux itself a
+  derivative work. `html2text` is GPLv3 (confirmed by reading the `COPYING`
+  file inside its wheel — its metadata declares no licence) and AGPL `PyMuPDF`
+  is 60 MB, so both are out on the ground the sidecar never had to stand on.
+  `pypdfium2` (BSD-3 wrapper over Apache-2.0 PDFium) and `mistune` (BSD-3) are
+  permissive, so in-process use is a non-event. On rendering: the bundled
+  WebView2 assembly already contains `PrintToPdfAsync`, so markdown → PDF costs
+  zero bytes and renders with the engine the app already ships — the
+  alternative is hand-building every layout rule, or bundling GTK.
+- **Consequence:** this is the first phase shipping in-process third-party C
+  code, so the dependency review above is now part of adding one. Capability
+  gating stays the rule — without the libraries the app is the image/video
+  converter it was, and the suite runs with neither installed. `flux.spec`
+  needs no new collection code (`pyinstaller-hooks-contrib` 2026.7 carries
+  `hook-pypdfium2_raw` and `hook-mistune`), so the bundle is pinned by a test
+  asserting `pdfium.dll` lands in it; the real delta is measured on a build
+  rather than extrapolated. The one risk this buys is 3.2's: `PrintToPdfAsync`
+  returns a .NET `Task`, so async completion off the UI thread without
+  deadlocking pythonnet is spiked before 3.1 commits to its formats. Markdown
+  rendering must escape raw HTML — `mistune` passes `<script>` through by
+  default, and Flux is itself a WebView with `FluxAPI` bound.
+
+## 2026-12-12 — A document stays one row to one output; multi-page export is its own decision
+
+- **Decision:** Phase 3.1 converts a PDF's **first page** into an image, not
+  every page. Multi-page PDF → one image per page is 3.3 and needs a contract
+  change, not a converter.
+- **Alternatives:** emit N outputs per input row now, which means changing
+  `ConversionResult.outputs` from one `(input, output)` pair per input to a
+  group, plus the row UI that maps one row to one result — and doing it in the
+  same change as the first document formats.
+- **Why:** `convert_files()` appends exactly one `(input, output)` pair per
+  input, and that pairing is what puts a finished file back on the right row;
+  `output_paths` alone is shorter than the request whenever a file fails, which
+  is why the pairs exist at all. "One PNG per page" breaks that invariant for
+  every existing consumer of it, image and video alike. First-page-only is also
+  the behaviour the app already has for the nearest analogue: video → stills
+  extracts the first frame.
+- **Consequence:** `pdf → png` looks like `video → png` in the matrix, in the
+  converter and in the result plumbing, so 3.1 needs no new result shape. The
+  honest limit ("first page only") belongs in the UI text and the PRD rather
+  than being discovered by a user who expected eleven files. When 3.3 adds
+  one-to-many, it changes the result contract once, for all families, with its
+  own tests — rather than smuggling a list into `outputs` now.

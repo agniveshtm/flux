@@ -347,3 +347,27 @@ through as literals. Tested in Git Bash - curl receives exactly two arguments.
 
 - Verified: `importlib.metadata` reads 0.6.0 in the venv, and the pyproject fallback resolves 0.6.0 both from a source layout and from a simulated `<_MEIPASS>/flux/` layout with metadata blocked. `tests/test_version.py` now pins the absence of literals as well as their agreement; the packaging test's fallback assertion inverts to "must not exist". pytest 232 → 236.
 
+## 2026-12-12 (Phase 3.0 planned: Markdown and PDF documents)
+
+- v0.6.0 shipped, so **Phase 2 is closed** and the next phase is **documents**, not the smartphone PWA (#42). Nothing is implemented yet: this round is the research and the write-up, and the session was renamed off "Phase 2.0" because that is no longer what it is.
+
+- Split into four subphases by *what the work is*, not by file extension: **3.0** makes documents a family (converter, dependencies, gating, third ring, packaging), **3.1** parses (md → HTML/TXT, PDF → TXT, PDF → first page as any image), **3.2** renders and reconstructs (md → PDF, PDF → MD), **3.3** is a candidate list (DOCX/HTML/EPUB, one-to-many outputs). The PRD carries the status table and the per-subphase limits; DECISIONS carries the argument.
+
+- Research was **measured, not quoted**. Every candidate was pulled from PyPI and its **unpacked** wheel measured, because PyInstaller ships unpacked files and the download figure understates a binary-carrying package by roughly 2×. That corrected a number this project was already repeating: `pypdfium2` is **8.14 MB unpacked**, not the "4.0 MiB" of its wheel — the Phase 2 sizing note was quoting a download.
+
+- Chosen: **`pypdfium2` (8.14 MB, BSD-3 over Apache-2.0 PDFium) + `mistune` (0.25 MB, BSD-3)** = 8.39 MB, taking the installer from 46.2 MiB to roughly 55 MiB of its 100 MB cap. Rejected with numbers: `PyMuPDF` (60.13 MB download, AGPL), `pandoc` (221.06 MB of `pandoc.exe`), `pdfminer.six` (8.16 MB, no renderer, drags `cryptography`), `html-to-markdown` (19.7 MB unpacked Rust extension), `WeasyPrint` (needs native Pango/Cairo — the same reason `cairosvg` was excluded in 1.3), and `html2text`, whose licence is **GPLv3 with an empty metadata field** — confirmed by reading the `COPYING` inside its wheel.
+
+- **The licence line moved.** Phase 2 could accept GPL `ffmpeg` because it stays a subprocess over argv and pipes; a Python PDF engine is *imported into the process*, so AGPL/GPL there would make Flux itself a derivative work. That is why a permissive 8.14 MB library beats a better 60 MB one, and it is now a standing rule for adding a dependency rather than a one-off.
+
+- **Markdown → PDF costs zero bytes.** pywebview 6.2.1's EdgeChromium backend exposes the WinForms `WebView2` control, and the bundled `Microsoft.Web.WebView2.Core.dll` contains `PrintToPdfAsync` — verified by reading the assembly, not assumed. So Phase 3.2 renders through the same engine the app already ships, with our own print stylesheet. The risk is that it returns a .NET `Task` and needs a second *hidden* window, so it is spiked before 3.1 commits to formats. The CDP port the UI checks use is explicitly **not** the mechanism — it is drivable by any local process.
+
+- Behaviour checked rather than assumed: `pypdfium2` extracted 3,713 chars from a 3-page synthetic PDF in 148 ms with correct reading order (`pypdf` is 6× faster at text at 1.79 MB, and cannot draw a page — not worth shipping both), and `page.render(scale=2)` produced 1191×1684 RGB in **11 ms**, which is the whole PDF → image feature.
+
+- **A security finding for the plan:** `mistune` passes raw HTML through by default — a `<script>` in a test document survived into the output. That is correct renderer behaviour and unacceptable here, because Flux *is* a WebView with `FluxAPI` bound. 3.1 must render with `escape=True` or sanitise, and no converted document may be loaded in the app's own webview.
+
+- Three plumbing constraints shaped the split more than the dependencies did. **One input row produces exactly one output** (`ConversionResult.outputs` is one `(input, output)` pair, and that pairing is what puts a result on the right row), so PDF → image is **first page only** in 3.1 and one-image-per-page waits for a contract change. **A format has exactly one writer** (`register()` raises on duplicates), so PDF → image works the way video → stills does: the *image* converter declares `pdf` as an input. And **the donut rings are a literal** `{"image": [], "video": []}`, so a third ring is a code change there, not a registration side effect.
+
+- Packaging checked: `pyinstaller-hooks-contrib` 2026.7 already ships `hook-pypdfium2_raw` (collects `pdfium.dll`) and `hook-mistune` (collects its plugins), so `flux.spec` needs no new collection code — unlike pillow-heif. What gets pinned is the outcome, with the real bundle delta measured on a build.
+
+- Docs updated for the plan, not the implementation: PRD gains the Phase 3 overview, the subphase status table and per-subphase sections with limits, three new Non-Goals (document editing, OCR, faithful PDF → MD) and Phase 3.0/3.1 acceptance criteria written as **unchecked** boxes; ARCHITECTURE gains the document pipeline and the in-process licence boundary; DECISIONS gains two entries. The measured research lives in `research/phase3-documents/REPORT.md`, which is gitignored by design — the tracked docs stand on their own.
+

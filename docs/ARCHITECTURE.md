@@ -178,7 +178,7 @@ output after a failure onto the wrong row. `ConversionResult.outputs` carries
 `{ input, output }[]`, and the frontend matches on the input path. Rows with no
 matching output are the ones that failed and are shown as such.
 
-## Converter Interface (Phase 1 images + Phase 2 video/audio)
+## Converter Interface (Phases 1–3: images, video/audio, documents)
 
 ```python
 # src/flux/converter.py
@@ -305,6 +305,52 @@ class BaseConverter(ABC):
   `OUTPUT_FORMATS` without an encoder would write the previous format's bytes
   under the new extension.
 
+### Document pipeline (Phase 3)
+
+`documents_converter.py` is a third `BaseConverter` with `kind="document"`,
+registered exactly like the other two: it declares its outputs, the registry
+picks the writer, and `supported_targets_by_input` derives the matrix. Nothing
+in the plumbing is document-aware.
+
+```
+.md/.markdown ── mistune ──► HTML (escaped, CSS inlined)
+                        └──► AST walk ──► TXT
+                        └──► HTML ──► WebView2 PrintToPdfAsync ──► PDF   (3.2)
+
+.pdf ── pypdfium2 textpage ──► TXT
+                          └──► (3.2) structure inference ──► MD
+
+.pdf ── pypdfium2 page.render(scale=2) ──► PIL ──► image converter's pipeline
+```
+
+The two families share nothing but the batch loop in `convert_files()`, which is
+why they are separate subphases: markdown is a parse, PDF input is a rasterise
+or an extract, and PDF *output* is a rendering engine.
+
+Rules this pipeline has to keep:
+
+- **One writer per output format.** `ConverterRegistry.register()` raises on a
+  duplicate, so the document converter cannot also write `png`. PDF → image is
+  instead an extra **input** on the *image* converter — the same construction it
+  already uses for `VIDEO_INPUT_FORMATS` — which rasterises page 1 to a temp PNG
+  and runs the ordinary Pillow path.
+- **One input row, one output.** `ConversionResult.outputs` holds one
+  `(input, output)` pair per input, and that pairing is what maps a finished
+  file back onto its row (`output_paths` is shorter whenever a file fails). So
+  3.1 converts a PDF's **first page**; one-image-per-page needs a contract
+  change and is deferred (DECISIONS 2026-12-12).
+- **Raw HTML is escaped.** `mistune` passes `<script>` through by default, and
+  the app rendering a converted document in its own webview would be script
+  execution with `FluxAPI` bound. Converted documents are files on disk, never
+  loaded into the shell.
+- **Temp files always go.** The rasterised page is unlinked on success, failure
+  and cancel, the rule video → stills already follows.
+- **Rings are derived, not listed.** `supported_output_rings` currently starts
+  from a literal `{"image": [], "video": []}`; a third ring means deriving the
+  set from the registered converters' `kind`.
+- **Capability gating is the same gate.** No `pypdfium2`/`mistune`, no document
+  formats, and the app is what it was before the phase.
+
 ### Runtime dependencies
 
 The app's runtime dependencies are deliberately minimal (Architecture decision 3):
@@ -314,6 +360,15 @@ The app's runtime dependencies are deliberately minimal (Architecture decision 3
 | `pillow` | Image decode/encode | AVIF ships inside Pillow ≥ 11.3 — no extra cost |
 | `pillow-heif` | HEIF/HEIC decode/encode | 2.32 MB; registers a Pillow opener. Capability-gated so a build without it still runs. |
 | `pywebview` | Desktop shell | Platform backend resolved at runtime |
+| `pypdfium2` | PDF text extraction and page rasterisation | Phase 3. 8.14 MB (7.5 MB of it `pdfium.dll`). BSD-3 over Apache-2.0 PDFium. Capability-gated. |
+| `mistune` | Markdown parse → HTML / AST | Phase 3. 0.25 MB, BSD-3. Tables, task lists and footnotes are plugins inside the package. Capability-gated. |
+
+**In-process third-party code is a licence boundary, not just a size one.**
+`ffmpeg` is GPLv3 and stays a *subprocess* (argv and pipes), so the GPL reaches
+the binary and nothing else. Every entry in the table above is imported into the
+Python process, so the same licence there would make Flux a derivative work —
+which is why `pypdfium2` (BSD/Apache) is acceptable where AGPL `PyMuPDF` and
+GPL `html2text` are not, at any size (DECISIONS 2026-12-12).
 
 `pyinstaller` is **build tooling only** (in the `dev` dependency group) — it
 produces the frozen bundle and is never imported by the running app.
@@ -373,6 +428,7 @@ flux/
 │   │   ├── image_converter.py  # PillowImageConverter (+ video→stills/GIF)
 │   │   ├── video_converter.py  # FFmpegVideoConverter (MP4/WebM/MKV/MOV/AVI)
 │   │   ├── audio_converter.py  # FFmpegAudioConverter (MP3/WAV/AIFF/Opus from clips)
+│   │   ├── documents_converter.py  # DocumentConverter (md/pdf, Phase 3)
 │   │   └── updater.py         # GitHub release check + installer download
 │   ├── assets/                 # favicons, logos
 │       └── frontend/               # Vue 3 + Tailwind (vendored)
@@ -456,6 +512,11 @@ runs on a server, or from a checkout where the `../src/` paths resolve.
 - **Python deps**: Resolved via `uv` + `uv.lock`; PyInstaller bundles entire `.venv` site-packages
 - **Assets**: All icons, logos, fonts embedded in PyInstaller bundle
 - **ffmpeg (Phase 2)**: Static binary bundled alongside executable; no system dependency
+- **Documents (Phase 3)**: Parsed and rendered locally — `pypdfium2` and
+  `mistune` are bundled wheels, and markdown → PDF uses the WebView2 engine that
+  is already installed with the shell. A dropped document is never uploaded, and
+  no converted document is loaded into the app's own webview (raw HTML is
+  escaped at render time)
 
 ## Frontend Design Plan
 
