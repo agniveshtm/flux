@@ -98,9 +98,14 @@ const CODEC_LABELS = {
 // (`webm` is then its first preference) still lands on a video conversion
 // rather than on a frame extraction or an MP3. Ties are resolved by this
 // order alone, never by the backend's alphabetical one.
+// Document targets sit between the audio and image groups, and the position
+// only decides the default for a markdown row - which is HTML. No input offers
+// both kinds today: a `.md` row lists nothing but HTML and TXT, and no still or
+// clip row lists them at all, because the document converter reads neither.
 const TARGET_PREFERENCE = [
   'mp4', 'webm', 'mkv', 'mov', 'avi',
   'mp3', 'wav', 'aiff', 'opus',
+  'html', 'txt',
   'jpg', 'png', 'webp', 'ico', 'gif', 'heic', 'avif',
 ];
 

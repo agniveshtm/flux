@@ -375,8 +375,15 @@ class ConverterRegistry:
         surface, not a routing decision. Membership comes from each
         converter's kind plus its declared also_video_outputs, so the
         frontend receives the grouping and never computes it.
+
+        The ring *set* is derived from the converters present rather than
+        listed: it used to start from a literal {"image": [], "video": []},
+        which meant a third family could never appear in the donut without
+        editing this line. A build whose converters produce fewer kinds now
+        reports fewer rings, which is what the donut wants anyway - it shows
+        only the kinds that have formats in them.
         """
-        rings: dict[str, list[str]] = {"image": [], "video": []}
+        rings: dict[str, list[str]] = {}
         seen_converters: set[int] = set()
         for fmt, converter in self._converters.items():
             rings.setdefault(converter.kind, []).append(fmt)
@@ -385,6 +392,9 @@ class ConverterRegistry:
             seen_converters.add(id(converter))
             for extra in converter.also_video_outputs:
                 normalized = normalize_format(extra)
-                if normalized in self._converters and normalized not in rings["video"]:
-                    rings["video"].append(normalized)
+                if normalized not in self._converters:
+                    continue
+                video_ring = rings.setdefault("video", [])
+                if normalized not in video_ring:
+                    video_ring.append(normalized)
         return {kind: sorted(formats) for kind, formats in rings.items()}

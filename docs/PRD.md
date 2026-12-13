@@ -4,13 +4,16 @@
 
 Flux is a desktop file converter application for general consumers. It provides a simple, offline-first interface for converting between common image formats (JPG, PNG, WebP, ICO, AVIF, GIF and HEIC/HEIF), and — since Phase 2.1 — for converting video into MP4, still frames and animated GIF. Phase 2.2 widens the video matrix to WebM, MKV, MOV and AVI, and adds audio extraction from clips; Phase 2.5 completes that set with AIFF and Opus. Conversion itself runs entirely offline — the only network traffic is the optional in-app update check — and the app is packaged as a native Windows installer.
 
-**Tech Stack**: Python + pywebview (desktop shell), Vue 3 + Tailwind CSS (frontend, in `src/flux/frontend`), Pillow + pillow-heif (image conversion), a vendored ffmpeg sidecar binary (video conversion, `vendor/ffmpeg.exe`, shipped beside `flux.exe` by the installer), PyInstaller + Inno Setup (packaging).
+Phase 3 adds a third family of inputs, **documents**. Markdown shipped in 3.0 (to HTML and plain text); PDF and Markdown → PDF are subphases 3.1 and 3.2 (see Phase 3.0 below).
+
+**Tech Stack**: Python + pywebview (desktop shell), Vue 3 + Tailwind CSS (frontend, in `src/flux/frontend`), Pillow + pillow-heif (image conversion), a vendored ffmpeg sidecar binary (video conversion, `vendor/ffmpeg.exe`, shipped beside `flux.exe` by the installer), pypdfium2 + mistune (document conversion, Phase 3), PyInstaller + Inno Setup (packaging).
 
 ## Goals
 
 - Provide a clean, CloudConvert-inspired UI (crimson-red + black theme with light/dark toggle) for file conversion
 - Support all seven image formats in both directions (Phase 1.1 + 1.3): JPG, PNG, WebP, ICO, AVIF, GIF, HEIC
 - Convert video: video containers to MP4, WebM, MKV, MOV and AVI, video to still frames, clips to animated GIF, and clips to MP3, WAV, AIFF or Opus audio (Phase 2.1 + 2.2 + 2.5, capability-gated on ffmpeg)
+- Convert documents: Markdown to HTML and plain text (Phase 3.0), then PDF to text and to images, and Markdown to PDF (Phase 3.1 + 3.2) — read locally, never uploaded
 - Work fully offline — no CDN dependencies, Vue vendored locally, Tailwind compiled via standalone CLI
 - Distribute via a single Windows installer (Inno Setup) built with PyInstaller
 - Keep conversion operations off the UI thread with progress reporting
@@ -19,8 +22,10 @@ Flux is a desktop file converter application for general consumers. It provides 
 ## Subphase status
 
 The research plan (§5 of `research/phase2-video-mobile/REPORT.md`) splits the
-work into these subphases. Status is the whole list, so "what is left" has one
-answer rather than a hint in Non-Goals.
+video work into the subphases below. Status is the whole list, so "what is left"
+has one answer rather than a hint in Non-Goals.
+
+**Phase 2 — video and audio (shipped in v0.6.0)**
 
 | Subphase | Scope | Status |
 | --- | --- | --- |
@@ -35,6 +40,20 @@ The report's sixth subphase — the smartphone PWA — is **out of scope for thi
 implementation**. It needs its own build and deploy pipeline and shares nothing
 with the desktop packaging, so it is tracked separately in #42 rather than
 gating a desktop release.
+
+**Phase 3 — documents (planned)**
+
+Split by what the work actually is, not by file extension: 3.0 makes documents
+a family, 3.1 parses, 3.2 renders and reconstructs structure. The dependency
+research behind the split is in `research/phase3-documents/REPORT.md`; the
+choices are argued in DECISIONS 2026-12-12.
+
+| Subphase | Scope | Status |
+| --- | --- | --- |
+| 3.0 The family, with Markdown | `DocumentConverter`, `mistune`, capability gating, derived rings, packaging pin, md → HTML/TXT | **Done** — #48 |
+| 3.1 PDF in | PDF → TXT; PDF → first page as any image format; `pypdfium2` | **Not started** — #49 |
+| 3.2 Rendering and structure | md → PDF through WebView2's print engine; PDF → MD with inferred structure | **Not started** — #50 |
+| 3.3 Widening (candidate) | DOCX/HTML/EPUB inputs, one-input-many-outputs for multi-page PDF | **Candidate** — #51 |
 
 ## Phase 1.1 — Format support
 
@@ -292,10 +311,158 @@ Deliberate limits:
   in `tests/test_formats.py`. No `window.py` change was needed — the native
   picker lists *inputs*, and these are outputs.
 
+## Phase 3.0 — Document conversion
+
+A third input family beside images and video: **documents**. Markdown and PDF
+first, because they are the two text formats a general consumer actually has on
+disk and the only two with a clean, permissively-licensed path to a working
+converter.
+
+The phase is split by what the work is rather than by extension: 3.0 makes
+documents a family, 3.1 parses them, 3.2 renders and reconstructs them.
+
+| Conversion | Subphase | Notes |
+| --- | --- | --- |
+| Markdown → HTML | **3.0** | `mistune` with its table, strikethrough, task-list and footnote plugins; written as a self-contained file with the CSS inlined |
+| Markdown → TXT | **3.0** | The same parse walked for text nodes — no second renderer, no second dependency |
+| PDF → TXT | 3.1 | `pypdfium2` text page in reading order; 3,713 chars from a 3-page sample in 148 ms |
+| PDF → image (first page) | 3.1 | `page.render(scale=2)` → Pillow → the existing image pipeline, 1191×1684 in 11 ms |
+| Markdown → PDF | 3.2 | WebView2's own `PrintToPdfAsync`; the zero-dependency route (below) |
+| PDF → Markdown | 3.2 | Text *plus* inferred structure — headings, lists and emphasis recovered from font size and geometry |
+
+### Phase 3.0 — The document family, with Markdown
+
+The groundwork plus the first real conversions, because the groundwork alone is
+not a thing anyone can use: a converter that declares no formats cannot
+register, is unreachable from the matrix, and leaves the donut's third ring
+empty. So 3.0 ships the family **and** the Markdown half of it, and PDF arrives
+in 3.1 with the dependency it needs.
+
+- **One dependency, not two** — `mistune` (BSD-3) is all 3.0 adds. `pypdfium2`
+  is deliberately **deferred to 3.1**: until a PDF conversion exists nothing
+  imports it, and a shipped-but-unimported 8.14 MB library (7.5 MB of it
+  `pdfium.dll`) would be exactly the speculative weight this project avoids.
+  Both are permissive and both are *imported into the process*, which is why
+  AGPL `PyMuPDF` (60 MB) stays rejected while GPL `ffmpeg` remains acceptable as
+  a subprocess (DECISIONS 2026-12-12).
+- **Measured, not estimated: the whole Markdown slice costs 42 KB** in the
+  frozen bundle — 26 modules, 144 KB of source, compressed into the PYZ archive
+  at PyInstaller's zlib level (0.06% of the 71.55 MiB payload). It keeps the
+  app's download indistinguishable from v0.6.0's.
+- **Capability gating stays the rule** — the formats exist only when the
+  renderer is installed, so a build without it is the image/video app it was,
+  and the whole suite still runs without it. The gate answers with
+  `importlib.util.find_spec`, so availability is known **without importing the
+  library**; the import happens inside the renderers, on the first document
+  conversion. Pinned by a subprocess test that checks `sys.modules` after the
+  app's entry point is imported.
+- **A third donut ring, derived.** `supported_output_rings` started from a
+  literal `{"image": [], "video": []}`, which no third family could ever join;
+  the ring set now comes from the kinds of the converters actually registered,
+  and the donut, `TARGET_PREFERENCE`, the `useFlux.js` mock and `check-donut.js`
+  follow it to four rings.
+- **The native picker** gains `*.md;*.markdown`, pinned against the converters
+  by `tests/test_formats.py` like the other two entries.
+- **Packaging needed no spec change** — `pyinstaller-hooks-contrib` already
+  ships `hook-mistune`, which collects `mistune.plugins` because mistune ≥ 3.0
+  loads them indirectly. What is pinned is the property that makes the hook
+  reach it: the package must be imported with a **literal statement inside a
+  function** (a dynamic import is invisible to PyInstaller's analysis), and it
+  must not be imported at module scope.
+- **Deliberate limit: no options.** HTML and TXT are lossless, so the quality
+  slider stays hidden for both — `LOSSY_TARGETS` does not name them.
+
+Deliberate limits:
+
+- **Raw HTML in a Markdown file is escaped, not passed through.** `mistune`
+  passes `<script>` and `<img onerror=...>` through by default (verified — both
+  survived into the output), which is correct for a general renderer and
+  unacceptable here: Flux *is* a WebView, and a converted document loaded in-app
+  would be script execution in a window with `FluxAPI` bound. HTML output shows
+  the raw tags as text; TXT output drops them, because they are markup rather
+  than prose. No converted document is ever loaded into the app's own webview.
+- **Text output is a reconstruction, not a round-trip.** Table rows come back as
+  pipe-separated lines and list items as lines; nothing survives that has no
+  text form. That is the honest shape of "plain text", and 3.2 is where
+  structure gets rebuilt in the other direction.
+- **`.md` and `.markdown` only.** PDF, DOCX and everything else is 3.1 onward;
+  a `.txt` input is refused rather than guessed at.
+
+### Phase 3.1 — PDF in
+
+One parser, two conversions, no rendering engine. PDF is read with `pypdfium2`
+and written as text, or rasterised into the image pipeline. `pypdfium2` joins
+`pyproject.toml` here, with `hook-pypdfium2_raw` collecting `pdfium.dll` — the
+one packaging change the family deferred.
+
+| Conversion | Notes |
+| --- | --- |
+| PDF → TXT | `textpage.get_text_range()` per page, joined in page order. Correct reading order verified across three pages. |
+| PDF → image | Page 1 drawn at scale 2 (~144 DPI) and handed to the ordinary Pillow pipeline, so **every** image target works — the same shape as video → stills. |
+
+Deliberate limits:
+
+- **PDF → image is first page only.** One input row produces exactly one
+  output (`convert_files()` appends one `(input, output)` pair, and that mapping
+  is what puts results back on the right row), so "one PNG per page" needs a
+  contract change, not a converter. First-page-only matches video → stills;
+  one-to-many is 3.3.
+- **The document converter never writes an image format.** `register()` raises
+  on a duplicate output format, so `png` stays the image converter's. PDF
+  input works the way video input already does: the **image converter declares
+  `pdf` as an input**, rasterises page 1, and hands it to its own pipeline.
+- **A scanned PDF yields nothing.** Text extraction reads an embedded text
+  layer; a scan is pixels. OCR is a separate dependency class (Tesseract) and
+  is not in scope — the app must say "no text found", not produce an empty file
+  that looks like a successful conversion.
+- **Encrypted PDFs are refused**, not silently blanked.
+
+### Phase 3.2 — Rendering and structure
+
+The two conversions that need real engineering rather than a library call.
+
+- **Markdown → PDF costs no new dependency.** pywebview 6.2.1's EdgeChromium
+  backend exposes the WinForms `WebView2` control, so `self.webview.CoreWebView2`
+  is the real WebView2 object, and the bundled assembly contains the
+  `PrintToPdfAsync` symbol — checked by reading the assembly. Printing renders
+  with the same engine the app already ships: tables, code blocks and page
+  breaks follow the print stylesheet we write.
+- **It needs a hidden second window.** Navigating the app's own webview to a
+  document would destroy the session. `create_window(hidden=True)` costs a
+  second WebView2 process in memory, no bytes on disk.
+- **`PrintToPdfAsync` is asynchronous** (it returns a .NET `Task`), so the
+  conversion has to wait on it off the UI thread without deadlocking pythonnet.
+  That is the risk this subphase exists to absorb, and the reason it is spiked
+  before 3.1's formats are committed to.
+- **The CDP port is not the mechanism.** The `debug=True` remote-debugging port
+  that `scripts/ui/check-*.js` drives is drivable by any local process; the
+  object-model call avoids it entirely.
+- **PDF → Markdown is inference, and is described as such.** Text order comes
+  from `pypdfium2`; headings, lists and emphasis have to be recovered from font
+  size, spacing and line geometry. It is a best-effort reconstruction of a
+  format that was never markup, so the UI and the docs must not promise a
+  faithful round-trip.
+
+### Phase 3.3 — Candidate, not committed
+
+Widening the family once 3.1 and 3.2 are real: DOCX (the format people actually
+receive), HTML as an input, EPUB/ODT/RTF; and **one input row producing many
+outputs**, which is what multi-page PDF → images needs. `markdownify` (0.09 MB,
+MIT, + BeautifulSoup) is the html→md candidate — no licence concern, and it
+round-tripped a pipe table cleanly in the probe. Nothing here is scheduled.
+
 ## Non-Goals
 
 - **Audio formats beyond MP3, WAV, AIFF and Opus** (FLAC, M4A, AC-3) — not in
   scope yet; AIFF and Opus are Phase 2.5 above
+- **Document editing** — no PDF merge/split/annotate, no markdown authoring,
+  conversion only (same rule as images and video)
+- **OCR of scanned PDFs** — a scanned page has no text layer, and Tesseract is a
+  whole other dependency class; Phase 3.1 refuses rather than emitting nothing
+- **A faithful PDF → Markdown round-trip** — 3.2 reconstructs structure
+  best-effort from geometry; PDF was never markup
+- **Document formats beyond Markdown and PDF until 3.3** (DOCX, HTML, EPUB, ODT,
+  RTF) — the phase is scoped to the two formats with a clean, permissive path
 - Cloud/online conversion features — app must work fully offline
 - macOS/Linux installers in v1.0 — Windows only initially
 - Batch folder processing — single/multiple file selection only
@@ -312,6 +479,7 @@ Deliberate limits:
 2. **As a general consumer**, I want to convert multiple files at once so I don't have to repeat the process for each file.
 3. **As a general consumer**, I want a simple, beautiful interface that works offline so I can convert files without internet access or privacy concerns.
 4. **As a general consumer**, I want to see conversion progress so I know when my files are ready.
+5. **As a general consumer**, I want to turn a Markdown note into a PDF I can send someone, and pull the text out of a PDF I was given — without uploading either to a website.
 
 ## Success Criteria
 
@@ -321,6 +489,7 @@ Deliberate limits:
 - Zero external network calls at runtime, except the user-visible in-app update check/download (GitHub releases)
 - Light/dark theme toggle persists across sessions
 - No UI freezing during conversions (progress reported via frontend)
+- Document conversion is local-only too: a dropped `.md` or `.pdf` is never uploaded, and a converted document is never rendered in the app's own webview
 - The project site meets WCAG AA contrast in both themes, with no authenticated
   request issued from the browser
 
@@ -404,3 +573,50 @@ Deliberate limits:
       four UI checks are green
 - [x] Release packaging ships the sidecar (carried over from Phase 2.1 and
       resolved — see the installer and size notes in that section)
+
+## Phase 3.0 acceptance criteria
+
+- [x] `DocumentConverter` implements the existing `BaseConverter` with
+      `kind="document"`; no interface change was needed
+- [x] `mistune` is the only addition, permissive-licensed and capability-gated:
+      a build without it registers no document formats and the whole suite still
+      passes (`pypdfium2` deferred to 3.1, where a PDF conversion will import it)
+- [x] The renderer is not imported on the startup path — pinned by a subprocess
+      test that checks `sys.modules` after `flux.window` is imported
+- [x] The measured bundle cost is recorded from a real PyInstaller build:
+      **42 KB** across 26 collected modules, all 12 plugin modules included
+- [x] The packaging property that makes the hook reach the package is pinned —
+      a literal in-function import, no dynamic import, no module-scope import
+- [x] `supported_output_rings` derives its ring set instead of listing
+      `image`/`video`; the donut, `TARGET_PREFERENCE`, the `useFlux.js` mock and
+      `check-donut.js` carry a fourth ring
+- [x] Markdown → HTML produces a standalone file (CSS inlined) with tables, task
+      lists, footnotes and fenced code intact
+- [x] Markdown → TXT comes from the same parse, with no HTML-strip pass and no
+      second dependency
+- [x] Markdown rendering escapes raw HTML — a document containing `<script>` or
+      `<img onerror>` produces text, not a live tag; TXT drops it entirely
+- [x] The native picker lists `.md`/`.markdown`, pinned against the converters by
+      `tests/test_formats.py`
+- [x] `getSupportedFormats()` stays self-consistent: kind, ring and matrix name
+      the same gated outputs
+- [x] `uv run pytest tests/ -q` (258 passed), `node scripts/check-frontend.js`
+      and all seven UI checks are green
+
+## Phase 3.1 acceptance criteria
+
+- [ ] `pypdfium2` joins the dependencies, `pdfium.dll` reaches the frozen bundle
+      (`hook-pypdfium2_raw` is upstream, so the outcome is what gets pinned), and
+      the installer stays under the 100 MB cap
+- [ ] PDF → TXT extracts in reading order across a multi-page document
+- [ ] PDF → image works for every image target via the existing Pillow
+      pipeline, first page only, through the image converter declaring `pdf` as
+      an input (no second writer for `png`)
+- [ ] A scanned PDF reports "no text found" rather than writing an empty file,
+      and an encrypted PDF is refused
+- [ ] Temp files from rasterisation are always cleaned up, on success, failure
+      and cancel — the same rule as video → stills
+- [ ] The native picker and the mock's document inputs gain `pdf`, pinned by
+      `tests/test_formats.py`
+- [ ] `uv run pytest tests/ -q`, `node scripts/check-frontend.js` and every UI
+      check are green

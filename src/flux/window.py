@@ -25,6 +25,7 @@ from flux.converter import (
     normalize_format,
 )
 from flux.services import (
+    DocumentConverter,
     FFmpegAudioConverter,
     FFmpegVideoConverter,
     PillowImageConverter,
@@ -112,6 +113,11 @@ class FluxAPI:
         # formats, so registration maps nothing and the UI stays image-only.
         registry.register(FFmpegVideoConverter())
         registry.register(FFmpegAudioConverter())
+        # Same no-op shape one step further out: the document converter needs a
+        # Python library rather than an external binary, but it declares no
+        # formats without one, so a build without the renderer stays a two-kind
+        # app and its document ring never appears.
+        registry.register(DocumentConverter())
         return registry
 
     def attach_window(self, window: Any) -> None:
@@ -464,12 +470,14 @@ class FluxAPI:
             file_types=(
                 # Kept in step with the converters' input formats by
                 # tests/test_formats.py: a format missing here cannot be picked
-                # through the native dialog at all. The video entry is static
-                # like the image one, so a build without ffmpeg still lists
-                # them - harmless, because such a build's registry never
-                # admits the row (same reasoning as .avif in the preview map).
+                # through the native dialog at all. The video and document
+                # entries are static like the image one, so a build without
+                # ffmpeg or without the Markdown renderer still lists them -
+                # harmless, because such a build's registry never admits the row
+                # (same reasoning as .avif in the preview map).
                 "Image files (*.jpg;*.jpeg;*.png;*.webp;*.ico;*.gif;*.avif;*.heic;*.heif)",
                 "Video files (*.mp4;*.mov;*.mkv;*.avi;*.webm;*.m4v;*.wmv;*.flv;*.mpg;*.mpeg;*.mts;*.m2ts;*.ts;*.3gp;*.ogv)",
+                "Document files (*.md;*.markdown)",
             ),
         )
         # Single-select yields a bare string while multi-select yields a tuple:

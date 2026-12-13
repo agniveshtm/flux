@@ -82,10 +82,12 @@ window.Flux.useFlux = function() {
 const mockSupportedFormats = {
   input: ['jpg', 'jpeg', 'png', 'webp', 'ico', 'gif', 'avif', 'heic', 'heif',
     'mp4', 'mov', 'mkv', 'avi', 'webm', 'm4v', 'wmv', 'flv',
-    'mpg', 'mpeg', 'mts', 'm2ts', 'ts', '3gp', 'ogv'],
+    'mpg', 'mpeg', 'mts', 'm2ts', 'ts', '3gp', 'ogv',
+    'md', 'markdown'],
   output: [
     'jpg', 'png', 'webp', 'ico', 'gif', 'avif', 'heic',
     'mp4', 'webm', 'mkv', 'mov', 'avi', 'mp3', 'wav', 'aiff', 'opus',
+    'html', 'txt',
   ],
   // Which converter writes each output format. The real matrix comes from
   // the bridge, which reports this from the converter registry; the copy
@@ -96,6 +98,7 @@ const mockSupportedFormats = {
     gif: 'image', avif: 'image', heic: 'image',
     mp4: 'video', webm: 'video', mkv: 'video', mov: 'video', avi: 'video',
     mp3: 'audio', wav: 'audio', aiff: 'audio', opus: 'audio',
+    html: 'document', txt: 'document',
   },
   // The donut's ring membership, mirroring
   // ConverterRegistry.supported_output_rings: every format in the ring its
@@ -107,6 +110,7 @@ const mockSupportedFormats = {
     image: ['avif', 'gif', 'heic', 'ico', 'jpg', 'png', 'webp'],
     video: ['avi', 'gif', 'mkv', 'mov', 'mp4', 'webm'],
     audio: ['aiff', 'mp3', 'opus', 'wav'],
+    document: ['html', 'txt'],
   },
   // Which codecs each output can carry, mirroring
   // ConverterRegistry.supported_output_codecs. Only the containers that can
@@ -129,6 +133,11 @@ const mockSupportedFormats = {
   // flux.services.ffmpeg.VIDEO_INPUT_FORMATS; pinned by tests.
   videoInputs: ['mp4', 'mov', 'mkv', 'avi', 'webm', 'm4v', 'wmv', 'flv',
     'mpg', 'mpeg', 'mts', 'm2ts', 'ts', '3gp', 'ogv'],
+  // The document rows of `input`, listed separately for the same reason as
+  // videoInputs: the matrix builder below has to know which inputs are
+  // documents. Mirrors flux.services.documents.MARKDOWN_INPUT_FORMATS, and
+  // grows when PDF lands; pinned by tests/test_formats.py.
+  documentInputs: ['md', 'markdown'],
 };
 
 // The mock's input->target matrix, the shape FluxAPI.getSupportedFormats()
@@ -143,19 +152,28 @@ mockSupportedFormats.input.forEach((input) => {
   // the real matrix keys them (normalize_format in flux.converter).
   const key = input === 'jpeg' ? 'jpg' : (input === 'heif' ? 'heic' : input);
   const isVideo = mockSupportedFormats.videoInputs.includes(input);
+  const isDocument = mockSupportedFormats.documentInputs.includes(input);
   // GIF is read as a video as well (gif -> mp4 runs through ffmpeg, exactly
   // like the registry's gif input row), so its row offers the video targets;
   // every other image row still excludes them. Audio extraction is for
   // video containers only - a GIF has no audio stream, and a still has none.
   const takesVideo = isVideo || input === 'gif';
   const takesAudio = isVideo;
-  mockSupportedFormats.targets[input] = mockSupportedFormats.output.filter(
-    (out) => out !== key && (
-      mockSupportedFormats.kinds[out] === 'image'
-      || (takesVideo && mockSupportedFormats.kinds[out] === 'video')
-      || (takesAudio && mockSupportedFormats.kinds[out] === 'audio')
-    )
-  );
+  // A target appears only when the converter that writes it also reads this
+  // input, which is the registry's pairing rule. So a document row offers
+  // document targets and nothing else, and no still or clip row offers HTML:
+  // the document converter reads neither. Rendering an image to HTML would be
+  // a "<img src>" page, not a conversion.
+  const kinds = mockSupportedFormats.kinds;
+  mockSupportedFormats.targets[input] = mockSupportedFormats.output.filter((out) => {
+    if (out === key) return false;
+    const kind = kinds[out];
+    if (kind === 'document') return isDocument;
+    if (isDocument) return false;
+    if (kind === 'image') return true;
+    if (kind === 'video') return takesVideo;
+    return takesAudio;
+  });
 });
 
   const mockJobs = new Map();

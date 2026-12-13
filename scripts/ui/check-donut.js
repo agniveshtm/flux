@@ -121,7 +121,24 @@ const { check, finish, instrumentFrontend, openPage } = require('./lib');
     check('the audio ring says so', audio.caption === 'Audio',
       `the caption reads "${audio.caption}"`);
 
-    // The third click wraps back to the image ring.
+    // Then the document ring (Markdown -> HTML/TXT).
+    await page.evaluate(
+      "document.querySelector('.format-donut').parentElement.querySelector('button').click()"
+    );
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const documentRing = await page.evaluate(state);
+    check('the centre cycles to the document ring', documentRing.centre === 'DOC',
+      `the centre reads "${documentRing.centre}"`);
+    check('the document ring shows every document target',
+      JSON.stringify(documentRing.labels) === JSON.stringify(['HTML', 'TXT']),
+      `the document ring shows ${JSON.stringify(documentRing.labels)}`);
+    check('the document ring draws slices, not a placeholder circle',
+      documentRing.placeholder === 0,
+      `${documentRing.placeholder} placeholder circles`);
+    check('the document ring says so', documentRing.caption === 'Document',
+      `the caption reads "${documentRing.caption}"`);
+
+    // The next click wraps back to the image ring.
     await page.evaluate(
       "document.querySelector('.format-donut').parentElement.querySelector('button').click()"
     );
