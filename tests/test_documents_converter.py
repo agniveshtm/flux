@@ -144,6 +144,35 @@ def test_raw_html_is_dropped_from_text_output() -> None:
     assert "real prose" in text
 
 
+def test_remote_images_do_not_become_live_images() -> None:
+    # Escaping raw HTML is not enough on its own: a Markdown image is *Markdown*,
+    # not inline HTML, so `![x](https://tracker/p.png)` renders as a live <img>.
+    # Opening the exported file would then fetch that URL and tell a third party
+    # who read the document and from where - a converted file must not phone home.
+    html = render_html(
+        "![tracking](https://tracker.example/pixel.png?user=abc)\n", "note"
+    )
+    assert "tracker.example" not in html
+    assert "<img" not in html
+    assert "[image: tracking]" in html
+
+
+def test_a_relative_image_is_still_embedded() -> None:
+    # A relative path is a local file the user already has; neutralising that too
+    # would break every README with a screenshot in it.
+    html = render_html("![shot](images/diagram.png)\n", "note")
+    assert '<img src="images/diagram.png" alt="shot"' in html
+
+
+def test_code_indentation_survives_the_text_export() -> None:
+    # Fenced code's indentation is the only thing carrying its structure in a
+    # text file: stripping every line turned "    if True:" into "if True:" and
+    # made every Python sample in a converted README wrong.
+    text = render_text("```python\ndef f():\n    if True:\n        return 1\n```\n")
+    assert "    if True:" in text
+    assert "        return 1" in text
+
+
 def test_the_unabbreviated_extension_is_an_input_too(tmp_path: Path) -> None:
     source = _write(tmp_path, "notes.markdown", "# Title\n")
     result = _convert(tmp_path, source, "txt")

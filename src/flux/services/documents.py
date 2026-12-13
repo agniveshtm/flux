@@ -47,13 +47,52 @@ def render_html(source: str, title: str) -> str:
     plugins, not from inline tags.
 
     The CSS is inlined because the output is a file the user opens somewhere
-    else; a `<link>` would be a network request, and Flux promises none.
+    else; a `<link>` would be a network request, and Flux promises none. For the
+    same reason **remote images are not emitted as `<img>`** — see
+    `_html_renderer`.
     """
     import mistune
 
-    renderer = mistune.create_markdown(plugins=list(MARKDOWN_PLUGINS), escape=True)
+    renderer = mistune.create_markdown(
+        renderer=_html_renderer(), plugins=list(MARKDOWN_PLUGINS)
+    )
     body = renderer(source)
     return _HTML_DOCUMENT.format(title=html.escape(title), body=body)
+
+
+# Schemes that make an image a network fetch when the exported file is opened.
+_REMOTE_IMAGE_PREFIXES = ("http://", "https://", "//")
+
+
+def _is_remote_image(url: object) -> bool:
+    return str(url).strip().lower().startswith(_REMOTE_IMAGE_PREFIXES)
+
+
+def _html_renderer():
+    """mistune's HTML renderer, with remote images turned back into text.
+
+    Escaping raw HTML is not enough on its own: `![x](https://tracker/p.png)` is
+    *Markdown* markup, not inline HTML, so it renders as a live `<img>` — and
+    opening the exported file then fetches that URL, telling a third party who
+    read the document and from which address. A converted file must not phone
+    home, so a remote image becomes its alt text, visibly marked as an image
+    that was not embedded. A relative path is left alone: it is a local file the
+    user already has, and it costs nothing.
+
+    `escape=True` stays on the renderer, which is why it is constructed here
+    rather than passed to `create_markdown` — an explicit renderer instance owns
+    that decision.
+    """
+    import mistune
+
+    class _StandaloneRenderer(mistune.HTMLRenderer):
+        def image(self, text: str, url: str, title: str | None = None) -> str:
+            if _is_remote_image(url):
+                label = mistune.util.escape((text or "").strip() or "image")
+                return f"[image: {label}]"
+            return super().image(text, url, title)
+
+    return _StandaloneRenderer(escape=True)
 
 
 def render_text(source: str) -> str:
@@ -147,7 +186,16 @@ def _table_row(token: dict) -> str:
 
 
 def _tidy(text: str) -> str:
-    lines = [line.strip() for line in text.splitlines()]
+    """Trim trailing whitespace and blank runs, but **never** leading spaces.
+
+    Fenced code arrives with its indentation intact and that is the only thing
+    carrying its structure in plain text: stripping every line turned
+    "    if True:" into "if True:" and made every Python sample in a converted
+    README wrong. Prose never carries leading whitespace of its own — the block
+    walk joins runs with single spaces — so leaving indentation alone costs
+    nothing outside code.
+    """
+    lines = [line.rstrip() for line in text.splitlines()]
     # Collapse the runs of blank lines the block breaks leave behind, so the
     # output reads as a document rather than as markup with the tags removed.
     collapsed: list[str] = []
