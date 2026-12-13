@@ -27,7 +27,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from flux.converter import normalize_format
+from flux.converter import ConverterRegistry, normalize_format
 from flux.services.audio_converter import mp3_quality, opus_bitrate
 from flux.services.documents import (
     MARKDOWN_INPUT_FORMATS,
@@ -47,6 +47,7 @@ from flux.services.ffmpeg import (
 from flux.services.image_converter import (
     INPUT_FORMATS,
     OUTPUT_FORMATS,
+    PillowImageConverter,
     _avif_available,
     _heif_available,
 )
@@ -692,14 +693,41 @@ def test_get_supported_formats_carries_the_ring_grouping() -> None:
         assert set(video_outputs) <= set(rings["video"])
         assert set(video_outputs).isdisjoint(rings["image"])
     else:
-        assert rings["video"] == []
+        # The ring set is derived from the converters that registered, so a
+        # build with no usable ffmpeg reports **no** video ring rather than an
+        # empty one - the donut only ever shows kinds that have formats in
+        # them. Asserting `rings["video"] == []` here is what broke CI: the
+        # key is absent, not empty, and only a machine with a sidecar has it.
+        assert "video" not in rings
 
     if audio_outputs:
         assert set(audio_outputs) <= set(rings["audio"])
         assert set(audio_outputs).isdisjoint(rings["image"])
-        assert set(audio_outputs).isdisjoint(rings["video"])
+        assert set(audio_outputs).isdisjoint(rings.get("video", []))
     else:
         assert "audio" not in rings
+
+
+def test_rings_only_include_the_kinds_that_have_formats() -> None:
+    """The ring set is derived, so an absent kind is absent - not empty.
+
+    Pinned on its own because the CI failure it guards against is invisible on a
+    developer machine: with `vendor/ffmpeg.exe` present every ring exists, and a
+    test that indexes `rings["video"]` looks perfectly safe until it runs
+    somewhere without a sidecar.
+    """
+    registry = ConverterRegistry()
+    registry.register(PillowImageConverter())
+
+    rings = registry.supported_output_rings
+    assert "image" in rings
+    # GIF is also a video output *when* a capable ffmpeg exists, and only then.
+    assert ("video" in rings) is video_available()
+    assert "audio" not in rings
+    assert "document" not in rings
+    # Nothing is left dangling: every key carries at least one format.
+    for kind, formats in rings.items():
+        assert formats, f"ring {kind!r} exists but is empty"
 
 
 def test_frontend_mock_codecs_match_the_backend_tables() -> None:
