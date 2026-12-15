@@ -51,7 +51,7 @@ choices are argued in DECISIONS 2026-12-12.
 | Subphase | Scope | Status |
 | --- | --- | --- |
 | 3.0 The family, with Markdown | `DocumentConverter`, `mistune`, capability gating, derived rings, packaging pin, md → HTML/TXT | **Done** — #48 |
-| 3.1 PDF in | PDF → TXT; PDF → first page as any image format; `pypdfium2` | **Not started** — #49 |
+| 3.1 PDF in | PDF → TXT; PDF → first page as any image format; `pypdfium2` | **Done** — #49 |
 | 3.2 Rendering and structure | md → PDF through WebView2's print engine; PDF → MD with inferred structure | **Not started** — #50 |
 | 3.3 Widening (candidate) | DOCX/HTML/EPUB inputs, one-input-many-outputs for multi-page PDF | **Candidate** — #51 |
 
@@ -325,8 +325,8 @@ documents a family, 3.1 parses them, 3.2 renders and reconstructs them.
 | --- | --- | --- |
 | Markdown → HTML | **3.0** | `mistune` with its table, strikethrough, task-list and footnote plugins; written as a self-contained file with the CSS inlined |
 | Markdown → TXT | **3.0** | The same parse walked for text nodes — no second renderer, no second dependency |
-| PDF → TXT | 3.1 | `pypdfium2` text page in reading order; 3,713 chars from a 3-page sample in 148 ms |
-| PDF → image (first page) | 3.1 | `page.render(scale=2)` → Pillow → the existing image pipeline, 1191×1684 in 11 ms |
+| PDF → TXT | **3.1** | `pypdfium2` text page in reading order, one blank line between pages | 
+| PDF → image (first page) | **3.1** | `page.render(scale=2)` → Pillow → the existing image pipeline; an A4 page is ~1190×1684 |
 | Markdown → PDF | 3.2 | WebView2's own `PrintToPdfAsync`; the zero-dependency route (below) |
 | PDF → Markdown | 3.2 | Text *plus* inferred structure — headings, lists and emphasis recovered from font size and geometry |
 
@@ -393,29 +393,39 @@ Deliberate limits:
 One parser, two conversions, no rendering engine. PDF is read with `pypdfium2`
 and written as text, or rasterised into the image pipeline. `pypdfium2` joins
 `pyproject.toml` here, with `hook-pypdfium2_raw` collecting `pdfium.dll` — the
-one packaging change the family deferred.
+one packaging change the family deferred, verified on a real build.
 
 | Conversion | Notes |
 | --- | --- |
-| PDF → TXT | `textpage.get_text_range()` per page, joined in page order. Correct reading order verified across three pages. |
-| PDF → image | Page 1 drawn at scale 2 (~144 DPI) and handed to the ordinary Pillow pipeline, so **every** image target works — the same shape as video → stills. |
+| PDF → TXT | `textpage.get_text_range()` per page, joined in page order with one blank line between pages. Deliberately plain: no headings or paragraphs are invented here — that is the Markdown reconstruction's job, and mixing the two would make a "text" output full of guessed structure. |
+| PDF → image | Page 1 drawn at scale 2 (~144 DPI, so an A4 page is ~1190×1684) and handed to the ordinary Pillow pipeline, so **every** image target works — the same shape as video → stills, including its temp-file cleanup. |
 
 Deliberate limits:
 
+- **`txt` has two producers and one writer.** The registry allows a single
+  converter per output format, so the family is split by *output* rather than by
+  input: `MarkdownConverter` writes HTML from Markdown, `PlainTextConverter`
+  writes TXT from Markdown or a PDF. The user-facing matrix is unchanged — a
+  `.md` row still offers both — and it keeps the "one writer" rule intact
+  instead of weakening it for one format (DECISIONS 2026-12-12).
 - **PDF → image is first page only.** One input row produces exactly one
   output (`convert_files()` appends one `(input, output)` pair, and that mapping
   is what puts results back on the right row), so "one PNG per page" needs a
   contract change, not a converter. First-page-only matches video → stills;
   one-to-many is 3.3.
-- **The document converter never writes an image format.** `register()` raises
+- **The document converters never write an image format.** `register()` raises
   on a duplicate output format, so `png` stays the image converter's. PDF
   input works the way video input already does: the **image converter declares
-  `pdf` as an input**, rasterises page 1, and hands it to its own pipeline.
+  `pdf` as an input**, rasterises page 1, and hands it to its own pipeline — so
+  quality, transparency and ICO sizes apply to a page exactly as to a photo.
 - **A scanned PDF yields nothing.** Text extraction reads an embedded text
   layer; a scan is pixels. OCR is a separate dependency class (Tesseract) and
   is not in scope — the app must say "no text found", not produce an empty file
   that looks like a successful conversion.
 - **Encrypted PDFs are refused**, not silently blanked.
+- **No PDF → HTML.** HTML is a rich rendering of *Markdown*; a PDF's text is
+  not Markdown, so that pair does not exist in the matrix rather than existing
+  and half-working.
 
 ### Phase 3.2 — Rendering and structure
 
@@ -605,18 +615,22 @@ round-tripped a pipe table cleanly in the probe. Nothing here is scheduled.
 
 ## Phase 3.1 acceptance criteria
 
-- [ ] `pypdfium2` joins the dependencies, `pdfium.dll` reaches the frozen bundle
-      (`hook-pypdfium2_raw` is upstream, so the outcome is what gets pinned), and
-      the installer stays under the 100 MB cap
-- [ ] PDF → TXT extracts in reading order across a multi-page document
-- [ ] PDF → image works for every image target via the existing Pillow
-      pipeline, first page only, through the image converter declaring `pdf` as
-      an input (no second writer for `png`)
-- [ ] A scanned PDF reports "no text found" rather than writing an empty file,
-      and an encrypted PDF is refused
-- [ ] Temp files from rasterisation are always cleaned up, on success, failure
+- [x] `pypdfium2` joins the dependencies when the first PDF conversion needs it,
+      `pdfium.dll` reaches the frozen bundle via `hook-pypdfium2_raw`, and the
+      installer stays under the 100 MB cap
+- [x] PDF → TXT extracts in reading order, one blank line between pages
+- [x] A PDF with no text layer reports "no text found" and writes nothing; a
+      broken PDF reports rather than crashes; nothing is left behind either way
+- [x] PDF → image works for every image target via the existing Pillow pipeline,
+      first page only, through the image converter declaring `pdf` as an input
+      (no second writer for `png`)
+- [x] The rasterised page is a temp file and is cleaned up on success, failure
       and cancel — the same rule as video → stills
-- [ ] The native picker and the mock's document inputs gain `pdf`, pinned by
-      `tests/test_formats.py`
-- [ ] `uv run pytest tests/ -q`, `node scripts/check-frontend.js` and every UI
-      check are green
+- [x] `txt` keeps a single writer: the family is split into `MarkdownConverter`
+      (md → html) and `PlainTextConverter` (md, pdf → txt), and the user-facing
+      matrix is unchanged
+- [x] The native picker and the mock's document inputs carry `pdf`, pinned by
+      `tests/test_formats.py`, and a pdf row is pinned to text plus every still
+      target and never HTML
+- [x] `uv run pytest tests/ -q` (275 passed), `node scripts/check-frontend.js`
+      and all seven UI checks are green

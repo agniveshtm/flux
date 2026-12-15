@@ -25,10 +25,11 @@ from flux.converter import (
     normalize_format,
 )
 from flux.services import (
-    DocumentConverter,
     FFmpegAudioConverter,
     FFmpegVideoConverter,
+    MarkdownConverter,
     PillowImageConverter,
+    PlainTextConverter,
     UpdateError,
     UpdateInfo,
     Updater,
@@ -113,11 +114,15 @@ class FluxAPI:
         # formats, so registration maps nothing and the UI stays image-only.
         registry.register(FFmpegVideoConverter())
         registry.register(FFmpegAudioConverter())
-        # Same no-op shape one step further out: the document converter needs a
-        # Python library rather than an external binary, but it declares no
-        # formats without one, so a build without the renderer stays a two-kind
-        # app and its document ring never appears.
-        registry.register(DocumentConverter())
+        # Same no-op shape one step further out: the document converters need a
+        # Python library rather than an external binary, but they declare no
+        # formats without one, so a build missing the renderer (or the PDF
+        # reader) stays a two-kind app and its document ring never appears.
+        # Two converters because `txt` has two producers and only one writer is
+        # allowed per output format: HTML comes from Markdown, TXT from Markdown
+        # or a PDF.
+        registry.register(MarkdownConverter())
+        registry.register(PlainTextConverter())
         return registry
 
     def attach_window(self, window: Any) -> None:
@@ -477,7 +482,7 @@ class FluxAPI:
                 # (same reasoning as .avif in the preview map).
                 "Image files (*.jpg;*.jpeg;*.png;*.webp;*.ico;*.gif;*.avif;*.heic;*.heif)",
                 "Video files (*.mp4;*.mov;*.mkv;*.avi;*.webm;*.m4v;*.wmv;*.flv;*.mpg;*.mpeg;*.mts;*.m2ts;*.ts;*.3gp;*.ogv)",
-                "Document files (*.md;*.markdown)",
+                "Document files (*.md;*.markdown;*.pdf)",
             ),
         )
         # Single-select yields a bare string while multi-select yields a tuple:

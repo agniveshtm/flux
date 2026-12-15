@@ -391,3 +391,19 @@ through as literals. Tested in Git Bash - curl receives exactly two arguments.
 
 - Tests 243 → 258 (15 document-converter/packaging tests, three parity tests extended for the fourth kind), `check-frontend` and all seven UI checks green, and the frozen exe still smoke-tests at `flux 0.6.0`. Falsification was the rule throughout: removing `escape=True`, restoring the old ring literal, and downgrading the import to dynamic each produced a failing test before the fix went back in.
 
+## 2026-12-12 (Phase 3.1 shipped: PDF in — text out, and pages as images)
+
+- **PDF is an input family now.** `pdf → txt` reads the text layer page by page and `pdf → first page → any image format` rasterises through PDFium and hands the page to the existing Pillow pipeline. `pypdfium2` becomes a dependency here, and only here: nothing imported it before this subphase existed.
+
+- **`txt` forced the family to split by output.** The registry allows one converter per output format, and `txt` has two legitimate producers — the Markdown walk that already feeds HTML, and PDF text extraction. Rather than teach the registry per-pair routing (a rule change for image, video and audio too), the family became `MarkdownConverter` (md → html) and `PlainTextConverter` (md, pdf → txt). The user-facing matrix did not move: a `.md` row still offers HTML and TXT. DECISIONS 2026-12-12 has the argument.
+
+- **PDF → image is an extra input, not a second writer.** The image converter declares `pdf` exactly as it declares `VIDEO_INPUT_FORMATS`: `_rasterize_pdf` renders page 1 at `scale=2` (~1190×1684 for A4) to a temp PNG, and every image option — quality, transparency, ICO sizes — then applies to a page exactly as to a photo. `png` keeps its single writer. The temp file follows the video frame's rule: unlinked on success, failure and cancel.
+
+- **A pdf row is pinned to what it can actually do**: text plus every still target, never HTML and never a video or audio target. HTML is a rich rendering of *Markdown*; a PDF's text is not Markdown, so that pair does not exist rather than existing and half-working — asking anyway reports the input as unsupported instead of rendering bytes that are not markdown.
+
+- `pdf → txt` deliberately invents nothing. It returns the PDF's own text layer in page order with one blank line between pages; headings, lists and paragraphs are the Markdown reconstruction's job (3.2), and mixing the two would fill a "plain text" file with guessed structure. A page with no text layer is refused with "no text found" rather than written blank, and PDFium's unmappable-glyph control codes are stripped.
+
+- **Gating is per library, not per family.** A build with the PDF reader but no Markdown renderer still converts PDFs; with neither, the converters declare nothing and the document ring never appears. Both are imported with literal in-function statements so `hook-mistune` and `hook-pypdfium2_raw` can reach them, and both are off the startup path — pinned by a subprocess check on `sys.modules` and by a packaging test over *both* readers.
+
+- Tests 264 → 275 (PDF text extraction, the no-text-layer refusal, a broken PDF, the pdf-row matrix, a PDF page rendered to PNG and asserted non-blank, and the per-library gating cases), `check-frontend` and all seven UI checks green, and the suite is 258 passed / 17 skipped in the no-sidecar shape CI runs.
+

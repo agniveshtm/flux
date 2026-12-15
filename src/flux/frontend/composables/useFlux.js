@@ -83,7 +83,7 @@ const mockSupportedFormats = {
   input: ['jpg', 'jpeg', 'png', 'webp', 'ico', 'gif', 'avif', 'heic', 'heif',
     'mp4', 'mov', 'mkv', 'avi', 'webm', 'm4v', 'wmv', 'flv',
     'mpg', 'mpeg', 'mts', 'm2ts', 'ts', '3gp', 'ogv',
-    'md', 'markdown'],
+    'md', 'markdown', 'pdf'],
   output: [
     'jpg', 'png', 'webp', 'ico', 'gif', 'avif', 'heic',
     'mp4', 'webm', 'mkv', 'mov', 'avi', 'mp3', 'wav', 'aiff', 'opus',
@@ -137,7 +137,7 @@ const mockSupportedFormats = {
   // videoInputs: the matrix builder below has to know which inputs are
   // documents. Mirrors flux.services.documents.MARKDOWN_INPUT_FORMATS, and
   // grows when PDF lands; pinned by tests/test_formats.py.
-  documentInputs: ['md', 'markdown'],
+  documentInputs: ['md', 'markdown', 'pdf'],
 };
 
 // The mock's input->target matrix, the shape FluxAPI.getSupportedFormats()
@@ -160,16 +160,20 @@ mockSupportedFormats.input.forEach((input) => {
   const takesVideo = isVideo || input === 'gif';
   const takesAudio = isVideo;
   // A target appears only when the converter that writes it also reads this
-  // input, which is the registry's pairing rule. So a document row offers
-  // document targets and nothing else, and no still or clip row offers HTML:
-  // the document converter reads neither. Rendering an image to HTML would be
-  // a "<img src>" page, not a conversion.
+  // input, which is the registry's pairing rule. Markdown rows offer the two
+  // document targets and nothing else; a PDF row offers plain text (the PDF's
+  // text layer) plus every image target, because its first page is rasterised
+  // and becomes an ordinary still. No still or clip row offers HTML: rendering
+  // an image to HTML would be a "<img src>" page, not a conversion.
   const kinds = mockSupportedFormats.kinds;
+  const isPdf = input === 'pdf';
+  const documentTargets = isPdf ? ['txt'] : ['html', 'txt'];
   mockSupportedFormats.targets[input] = mockSupportedFormats.output.filter((out) => {
     if (out === key) return false;
     const kind = kinds[out];
-    if (kind === 'document') return isDocument;
-    if (isDocument) return false;
+    if (kind === 'document') return isDocument && documentTargets.includes(out);
+    // A Markdown row stops here; a PDF row falls through to the still targets.
+    if (isDocument && !isPdf) return false;
     if (kind === 'image') return true;
     if (kind === 'video') return takesVideo;
     return takesAudio;

@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from flux.main import _bundled_path
+from flux.services.documents import markdown_available, pdf_available
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -54,3 +55,54 @@ def test_spec_bundles_data_where_frozen_resolver_looks() -> None:
     spec = (REPO_ROOT / "flux.spec").read_text(encoding="utf-8")
     assert '("src/flux/frontend", "flux/frontend")' in spec
     assert '("src/flux/assets", "flux/assets")' in spec
+
+def test_the_launched_app_carries_every_registered_converter(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The real window must use the same registry the rest of the app builds.
+
+    This is the bug this test exists for: `main.create_window()` used to build
+    its own `ConverterRegistry` with the image and ffmpeg converters, while new
+    families were registered in `FluxAPI._default_registry()`. Every test kept
+    passing because the tests construct `FluxAPI()`, and the shipped app quietly
+    offered none of the new formats - dropping a .md produced "Unsupported input
+    format: md" in the real window and nowhere else.
+    """
+    from flux import main as flux_main
+    from flux.window import FluxAPI
+
+    captured: dict[str, object] = {}
+
+    def fake_create_window(*args: object, **kwargs: object) -> None:
+        # Returning None skips attach_window, so no GUI thread is started.
+        captured.update(kwargs)
+        return None
+
+    monkeypatch.setattr(flux_main.webview, "create_window", fake_create_window)
+    flux_main.create_window()
+
+    api = captured["js_api"]
+    assert isinstance(api, FluxAPI)
+
+    default = FluxAPI().registry
+    assert api.registry.supported_input_formats == default.supported_input_formats
+    assert api.registry.supported_output_formats == default.supported_output_formats
+
+    # And the document family really is in there when the libraries are - the
+    # symptom the divergence produced was an empty matrix for `.md`/`.pdf`.
+    if markdown_available():
+        assert "md" in api.registry.supported_input_formats
+        assert "html" in api.registry.supported_output_formats
+    if pdf_available():
+        assert "pdf" in api.registry.supported_input_formats
+
+
+def test_main_does_not_build_its_own_registry() -> None:
+    """One place builds the registry, so a new family cannot be forgotten.
+
+    A behavioural test above proves today's list matches; this one stops the
+    second list from coming back, which is the shape of the original bug.
+    """
+    source = (REPO_ROOT / "src" / "flux" / "main.py").read_text(encoding="utf-8")
+    assert "ConverterRegistry()" not in source, (
+        "main.py builds its own registry again; register the converter in "
+        "FluxAPI._default_registry() so the app and the tests see the same list"
+    )

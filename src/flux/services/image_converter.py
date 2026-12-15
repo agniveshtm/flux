@@ -9,6 +9,7 @@ from typing import Callable
 from PIL import Image, ImageOps, features
 
 from flux.converter import BaseConverter, ConversionResult, UnsupportedFormatError, normalize_format, reserve_unique_output
+from flux.services.documents import PDF_INPUT_FORMATS, pdf_available
 from flux.services.ffmpeg import (
     NO_WINDOW_FLAGS,
     VIDEO_INPUT_FORMATS,
@@ -73,6 +74,31 @@ OUTPUT_FORMATS = ("jpg", "png", "webp", "ico", "gif") + (
 # alpha become that index; anything above is flattened opaque.
 _GIF_TRANSPARENCY_THRESHOLD = 128
 
+# A PDF page is rasterised at this scale - roughly 144 DPI, sharp enough to read
+# and small enough that an A4 page is ~1190x1684. The pixel ceiling exists
+# because a page's size is whatever the file says it is: at a fixed scale a
+# poster-sized (or hostile) MediaBox would allocate gigabytes. Whichever is
+# smaller wins, so ordinary pages keep the scale and absurd ones are clamped.
+_PDF_RENDER_SCALE = 2
+_PDF_RENDER_MAX_EDGE = 4000
+
+
+def _pdf_render_scale(page_size: tuple[float, float]) -> float:
+    """The render scale for a page, capped so the bitmap cannot explode.
+
+    A PDF's page size is arbitrary and comes from the file: a MediaBox measured
+    in metres renders, at a fixed scale, to a bitmap of billions of pixels -
+    which allocates until the conversion dies, and takes the app with it. The
+    scale is bounded by the *longest edge in pixels* rather than fixed, so an
+    ordinary A4 page still renders at 2 (about 144 DPI) and a poster-sized one
+    is scaled down to the same ceiling.
+    """
+    width, height = page_size
+    longest = max(float(width), float(height))
+    if longest <= 0:
+        raise RuntimeError("this PDF has a page with no area")
+    return min(_PDF_RENDER_SCALE, _PDF_RENDER_MAX_EDGE / longest)
+
 # Frames per second for a video -> GIF encode when the caller does not say.
 # The report's palette chain uses fps=15: smooth enough to read as motion,
 # slow enough that a clip does not explode into a multi-megabyte file.
@@ -107,9 +133,18 @@ class PillowImageConverter(BaseConverter):
         # without ffmpeg never admits a video it could not open; the module
         # INPUT_FORMATS tuple stays image-only because it describes what
         # Pillow itself reads.
+        #
+        # PDF joins for the same reason and by the same construction: the
+        # document converter cannot write `png` (one writer per format), so a
+        # PDF's first page is rasterised here and becomes an ordinary still.
+        # Every image target then works on it, which is the whole point of
+        # offering the conversion.
+        formats = list(INPUT_FORMATS)
         if video_available():
-            return list(INPUT_FORMATS) + list(VIDEO_INPUT_FORMATS)
-        return list(INPUT_FORMATS)
+            formats += list(VIDEO_INPUT_FORMATS)
+        if pdf_available():
+            formats += list(PDF_INPUT_FORMATS)
+        return formats
 
     @property
     def supported_output_formats(self) -> list[str]:
@@ -205,8 +240,11 @@ class PillowImageConverter(BaseConverter):
                     # encode fails.
                     temp_frame: Path | None = None
                     decode_path = source
-                    if input_format in VIDEO_INPUT_FORMATS:
+                    if input_format in PDF_INPUT_FORMATS:
+                        temp_frame = self._rasterize_pdf(source)
+                    elif input_format in VIDEO_INPUT_FORMATS:
                         temp_frame = self._extract_video_frame(source)
+                    if temp_frame is not None:
                         decode_path = temp_frame
 
                     try:
@@ -312,6 +350,42 @@ class PillowImageConverter(BaseConverter):
             raise RuntimeError(detail[-1] if detail else f"ffmpeg exited with code {result.returncode}")
 
         return frame_path
+
+    @staticmethod
+    def _rasterize_pdf(source: Path) -> Path:
+        """Render a PDF's first page to a temporary PNG. Caller deletes it.
+
+        PDFium is the rasteriser and Pillow stays the encoder, exactly as with a
+        video frame: the page arrives as a plain PNG and every image option -
+        quality, transparency, ICO sizes - then applies to it unchanged.
+        `scale=2` is roughly 144 DPI, sharp enough to read and small enough that
+        an A4 page is ~1200x1700 rather than a wall of pixels.
+
+        Only the first page: one input row produces exactly one output, and
+        "one file per page" needs a result contract change, not a converter
+        (see the multi-page follow-up).
+        """
+        import pypdfium2 as pdfium
+
+        handle = tempfile.NamedTemporaryFile(suffix=".png", delete=False)
+        handle.close()
+        page_path = Path(handle.name)
+
+        try:
+            document = pdfium.PdfDocument(str(source))
+            try:
+                if len(document) == 0:
+                    raise RuntimeError("this PDF has no pages")
+                page = document[0]
+                bitmap = page.render(scale=_pdf_render_scale(page.get_size()))
+                bitmap.to_pil().save(page_path, format="PNG")
+            finally:
+                document.close()
+        except Exception:
+            page_path.unlink(missing_ok=True)
+            raise
+
+        return page_path
 
     @staticmethod
     def _encode_animated_gif(

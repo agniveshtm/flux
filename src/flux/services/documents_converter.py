@@ -1,11 +1,15 @@
-"""Document conversion: Markdown to HTML and plain text (Phase 3.0).
+"""Document conversion: Markdown to HTML, Markdown and PDF to plain text.
 
-A third `BaseConverter`, registered exactly like the image and video ones. The
-only document-specific logic here is the batch plumbing: rendering itself lives
-in `services/documents.py`, so this class stays the same shape as its siblings.
+Two converters, not one, because the registry allows a single writer per output
+format and `txt` has two legitimate producers: the Markdown walk (the same parse
+that feeds HTML) and PDF text extraction. Splitting by *output* keeps that rule
+while leaving the input→target matrix identical from the user's side — a `.md`
+row still offers HTML and TXT, a `.pdf` row offers TXT.
 
-PDF input, PDF output and Markdown -> PDF are later subphases; when they land
-they add formats to `supported_output_formats`, not a new converter.
+    MarkdownConverter   md, markdown  ->  html
+    PlainTextConverter  md, markdown, pdf  ->  txt
+
+Both declare `kind="document"`, so they share one donut ring.
 """
 
 from __future__ import annotations
@@ -24,23 +28,63 @@ from flux.converter import (
 from flux.services.documents import (
     MARKDOWN_INPUT_FORMATS,
     MARKDOWN_OUTPUT_FORMATS,
+    PDF_INPUT_FORMATS,
+    TEXT_OUTPUT_FORMATS,
     markdown_available,
+    pdf_available,
+    pdf_to_text,
     render_html,
     render_text,
 )
 
 
 class DocumentConverter(BaseConverter):
+    """Shared shape for the document family: batching, naming and cleanup.
+
+    Rendering and extraction live in `services/documents.py`; running a batch
+    through `convert_files()` is what gives documents the same unique-naming and
+    cleanup-on-failure behaviour the image and video families already have.
+    """
+
     @property
     def kind(self) -> str:
         return "document"
+
+    def _convert_batch(
+        self,
+        *,
+        input_paths: list[str],
+        output_dir: str,
+        target_format: str,
+        encode_one: Callable[[Path, Path], tuple[bool, str | None]],
+        progress_cb: Callable[[float, float], None],
+        cancel_event: Event,
+    ) -> ConversionResult:
+        target = normalize_format(target_format)
+        if target not in self.supported_output_formats:
+            raise UnsupportedFormatError(f"Unsupported output format: {target_format}")
+
+        return convert_files(
+            input_paths=input_paths,
+            output_dir=output_dir,
+            target_format=target,
+            allowed_input_formats=self.supported_input_formats,
+            encode_one=lambda source, output_path, before, total: encode_one(
+                source, output_path
+            ),
+            progress_cb=progress_cb,
+            cancel_event=cancel_event,
+        )
+
+
+class MarkdownConverter(DocumentConverter):
+    """Markdown to one standalone HTML document."""
 
     @property
     def supported_input_formats(self) -> list[str]:
         # Gated on having somewhere to convert *to*, the same rule the video
         # converter uses: a build whose renderer is missing gets an empty input
-        # list, so the picker and the matrix never offer a `.md` row that has no
-        # targets, and the file dialog entry for documents is never reachable.
+        # list, so the matrix never offers a `.md` row with no targets.
         if not self.supported_output_formats:
             return []
         return list(MARKDOWN_INPUT_FORMATS)
@@ -60,45 +104,110 @@ class DocumentConverter(BaseConverter):
         progress_cb: Callable[[float, float], None],
         cancel_event: Event,
     ) -> ConversionResult:
-        del options  # Markdown has no encoder settings; HTML and TXT are lossless
-        target = normalize_format(target_format)
-        if target not in self.supported_output_formats:
-            raise UnsupportedFormatError(
-                f"Unsupported output format: {target_format}"
-            )
-
-        return convert_files(
+        del options  # documents have no encoder settings
+        return self._convert_batch(
             input_paths=input_paths,
             output_dir=output_dir,
-            target_format=target,
-            allowed_input_formats=self.supported_input_formats,
-            encode_one=lambda source, output_path, before, total: _encode(
-                source, output_path, target
-            ),
+            target_format=target_format,
+            encode_one=self._encode,
             progress_cb=progress_cb,
             cancel_event=cancel_event,
         )
 
+    def _encode(self, source: Path, output_path: Path) -> tuple[bool, str | None]:
+        try:
+            text = _read_markdown(source)
+        except OSError as exc:
+            return False, f"could not read {source.name}: {exc}"
 
-def _encode(source: Path, output_path: Path, target: str) -> tuple[bool, str | None]:
-    """Render one file into an already-reserved output path.
+        try:
+            rendered = render_html(text, source.stem)
+        except Exception as exc:  # noqa: BLE001 - reported as a conversion error
+            return False, f"{source.name}: could not render: {exc}"
+        return _write_text(rendered, output_path)
 
-    Decoded as `utf-8-sig` so a byte-order mark from a Windows editor is
-    dropped instead of becoming a stray character at the top of the output, and
-    with `errors="replace"` so a file in some other encoding still converts -
-    failing the whole row over one mis-encoded byte would be the worse answer
-    for a converter whose job is to make files usable.
+
+class PlainTextConverter(DocumentConverter):
+    """Markdown or PDF to plain text.
+
+    Each input family is gated on its own library: a build with the PDF reader
+    but no Markdown renderer still converts PDFs, and one with neither declares
+    nothing at all, so the format never reaches the UI.
     """
-    try:
-        text = source.read_text(encoding="utf-8-sig", errors="replace")
-    except OSError as exc:
-        return False, f"could not read {source.name}: {exc}"
 
-    rendered = (
-        render_html(text, source.stem) if target == "html" else render_text(text)
-    )
+    @property
+    def supported_input_formats(self) -> list[str]:
+        if not self.supported_output_formats:
+            return []
+        formats: list[str] = []
+        if markdown_available():
+            formats += list(MARKDOWN_INPUT_FORMATS)
+        if pdf_available():
+            formats += list(PDF_INPUT_FORMATS)
+        return formats
+
+    @property
+    def supported_output_formats(self) -> list[str]:
+        if not (markdown_available() or pdf_available()):
+            return []
+        return list(TEXT_OUTPUT_FORMATS)
+
+    def convert(
+        self,
+        input_paths: list[str],
+        output_dir: str,
+        target_format: str,
+        options: dict,
+        progress_cb: Callable[[float, float], None],
+        cancel_event: Event,
+    ) -> ConversionResult:
+        del options
+        return self._convert_batch(
+            input_paths=input_paths,
+            output_dir=output_dir,
+            target_format=target_format,
+            encode_one=self._encode,
+            progress_cb=progress_cb,
+            cancel_event=cancel_event,
+        )
+
+    def _encode(self, source: Path, output_path: Path) -> tuple[bool, str | None]:
+        if normalize_format(source.suffix) in PDF_INPUT_FORMATS:
+            return _pdf_to_text_file(source, output_path)
+
+        try:
+            text = _read_markdown(source)
+        except OSError as exc:
+            return False, f"could not read {source.name}: {exc}"
+        return _write_text(render_text(text), output_path)
+
+
+def _pdf_to_text_file(source: Path, output_path: Path) -> tuple[bool, str | None]:
     try:
-        output_path.write_text(rendered, encoding="utf-8")
+        text = pdf_to_text(source)
+    except Exception as exc:  # noqa: BLE001 - a broken or encrypted PDF
+        return False, f"could not read the PDF ({exc})"
+    if not text.strip():
+        # A scan has no text layer. Writing an empty file would look like a
+        # successful conversion of a document that simply came back blank.
+        return False, "no text found in this PDF"
+    return _write_text(text + "\n", output_path)
+
+
+def _read_markdown(source: Path) -> str:
+    """Read a Markdown file.
+
+    Decoded as `utf-8-sig` so a byte-order mark from a Windows editor is dropped
+    instead of becoming a stray character, and with `errors="replace"` so a file
+    in some other encoding still converts - failing the row over one
+    mis-encoded byte is the worse answer for a converter.
+    """
+    return source.read_text(encoding="utf-8-sig", errors="replace")
+
+
+def _write_text(text: str, output_path: Path) -> tuple[bool, str | None]:
+    try:
+        output_path.write_text(text, encoding="utf-8")
     except OSError as exc:
         return False, f"could not write {output_path.name}: {exc}"
     return True, None

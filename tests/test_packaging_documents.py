@@ -16,6 +16,7 @@ loudly if it slips:
 
 from __future__ import annotations
 
+import ast
 import re
 
 from pathlib import Path
@@ -49,4 +50,76 @@ def test_the_gate_answers_without_importing_the_package() -> None:
     assert not re.search(r"^import mistune$", source, re.MULTILINE), (
         "mistune must not be imported at module scope; the app decides whether "
         "document formats exist before anything is rendered"
+    )
+
+IMAGE_CONVERTER = (
+    Path(__file__).resolve().parents[1]
+    / "src"
+    / "flux"
+    / "services"
+    / "image_converter.py"
+)
+
+
+def _import_lines_outside_functions(source: str, module: str) -> list[int]:
+    """Lines where `module` is imported anywhere but inside a function body.
+
+    A regex that only checks indentation is too weak, which is what a review
+    caught: an import indented inside a **class body** or a module-level `if`
+    block passes it, yet executes at import time like any module-scope import -
+    exactly the startup cost the gate exists to avoid. Walking the AST and
+    checking the parent node is the only way to say "this is in a function".
+    """
+    tree = ast.parse(source)
+    parent: dict[int, ast.AST] = {}
+    for node in ast.walk(tree):
+        for child in ast.iter_child_nodes(node):
+            parent[id(child)] = node
+
+    offenders: list[int] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            names = [node.module or ""]
+        else:
+            continue
+        if not any(name == module or name.startswith(f"{module}.") for name in names):
+            continue
+        if not isinstance(parent.get(id(node)), (ast.FunctionDef, ast.AsyncFunctionDef)):
+            offenders.append(node.lineno)
+    return offenders
+
+
+def test_the_pdf_engine_is_imported_inside_functions_only() -> None:
+    """`pdfium.dll` is collected only if the analysis reaches pypdfium2.
+
+    Two modules read it - `documents.py` for text extraction and
+    `image_converter.py` for rasterising a page - and both must do it with a
+    literal in-function statement. A dynamic import compiles and passes every
+    conversion test in a source checkout, while the frozen build ships no PDF
+    engine at all: the formats would be offered and then fail.
+    """
+    for path in (DOCUMENTS, IMAGE_CONVERTER):
+        source = path.read_text(encoding="utf-8")
+
+        assert _import_lines_outside_functions(source, "pypdfium2") == [], (
+            f"{path.name} imports pypdfium2 outside a function; the gate must "
+            "answer with find_spec so the engine stays off the startup path"
+        )
+        # ...and it must actually import it somewhere, or the check above is
+        # vacuously true and the frozen bundle silently ships no PDF engine.
+        assert "pypdfium2" in source, f"{path.name} does not reference pypdfium2"
+        assert "importlib.import_module" not in source, (
+            f"{path.name} must not reach the PDF engine dynamically"
+        )
+
+
+def test_the_renderer_is_imported_inside_a_function_only() -> None:
+    """Same rule for mistune: `hook-mistune` collects its plugins off the back of it."""
+    source = DOCUMENTS.read_text(encoding="utf-8")
+
+    assert _import_lines_outside_functions(source, "mistune") == [], (
+        "documents.py imports mistune outside a function; the gate must answer "
+        "with find_spec so the renderer stays off the startup path"
     )

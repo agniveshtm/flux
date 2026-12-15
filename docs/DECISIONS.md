@@ -524,3 +524,37 @@
   without it) — both are pinned, because neither failure is visible in a test
   that only converts a file.
 
+## 2026-12-12 — `txt` splits the document family by output, not by input
+
+- **Decision:** the document family is `MarkdownConverter` (md → html) and
+  `PlainTextConverter` (md, pdf → txt). PDF joins as an **input** on the image
+  converter for page rasterisation. `pypdfium2` becomes a dependency, and
+  PDF → TXT returns the PDF's own text layer without inventing structure.
+- **Alternatives:** one converter per input family that writes everything
+  (impossible — see below); giving `PdfConverter` the `txt` output and dropping
+  Markdown → TXT from `MarkdownConverter` (a regression to make room); adding
+  per-pair routing to the registry so `txt` could have two writers and the
+  matrix could pick by input.
+- **Why the split:** `ConverterRegistry.register()` allows exactly one converter
+  per output format, and `txt` has two legitimate producers — the Markdown walk
+  that already feeds HTML, and PDF text extraction. The pair-level fix would
+  change `supported_targets_by_input` for every family (image, video, audio) to
+  solve a problem only one format had, and it would put a second routing rule
+  beside the one that already derives the matrix. Splitting by output keeps the
+  rule as it is, and the user-facing matrix does not move: a `.md` row still
+  offers HTML and TXT; a `.pdf` row offers TXT and every image target.
+- **Why the image converter takes `pdf`:** same reason video does. A page is
+  rasterised to a PNG and then travels the ordinary pipeline, so quality,
+  transparency and ICO sizes apply to it unchanged — and `png` keeps its single
+  writer. The alternative was a second image pipeline inside the document
+  converter, which is how the two drift apart.
+- **Consequence:** the matrix now says, correctly, that a PDF row cannot produce
+  HTML — HTML is a rich rendering of *Markdown*, and a PDF's text is not
+  Markdown. Asking anyway reports the input as unsupported rather than rendering
+  bytes that are not markdown. `pdf → txt` deliberately invents no headings:
+  that is the Markdown reconstruction's job (3.2), and mixing them would fill a
+  "plain text" file with guessed structure. Both libraries stay off the startup
+  path and out of a build that lacks them: with neither installed the family
+  declares nothing at all, and with only one, only that half appears.
+
+
