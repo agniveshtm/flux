@@ -8,12 +8,6 @@ from typing import NotRequired, TypedDict
 import webview
 
 from flux import __version__
-from flux.converter import ConverterRegistry
-from flux.services import (
-    FFmpegAudioConverter,
-    FFmpegVideoConverter,
-    PillowImageConverter,
-)
 from flux.window import FluxAPI
 
 _CLI_USAGE = """\
@@ -179,17 +173,12 @@ def _bundled_path(*parts: str) -> Path:
 
 
 def create_window() -> webview.Window | None:
-    registry = ConverterRegistry()
-    registry.register(PillowImageConverter())
-    # Registers nothing on a build without a capable ffmpeg (see
-    # FFmpegVideoConverter.supported_output_formats), so a source checkout
-    # with no vendor/ffmpeg.exe behaves exactly as it did before video.
-    registry.register(FFmpegVideoConverter())
-    # Audio extraction reads the same containers and registers nothing
-    # without a capable ffmpeg build, for the same reason.
-    registry.register(FFmpegAudioConverter())
-
-    api = FluxAPI(registry)
+    # The registry comes from FluxAPI's own default, which is the single place
+    # every converter is registered. Building one here instead is how documents
+    # once shipped without ever appearing in the app: main.py kept its own list,
+    # the converter was added to the default, and every test passed because the
+    # tests use the default. One builder, no second list to forget.
+    api = FluxAPI()
 
     frontend_path = _bundled_path("frontend", "index.html")
     _log(f"frontend={frontend_path} exists={frontend_path.is_file()}")
