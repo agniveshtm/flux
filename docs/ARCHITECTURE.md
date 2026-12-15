@@ -313,42 +313,51 @@ two: it declares its outputs, the registry picks the writer, and
 `supported_targets_by_input` derives the matrix. Nothing in the plumbing is
 document-aware.
 
-Phase 3.0 ships the Markdown half; the rest is later subphases:
+Phase 3.0 shipped the Markdown half; 3.1 added PDF input. Markdown → PDF and
+PDF → Markdown are 3.2:
 
 ```
 .md/.markdown ── mistune ──► HTML (escaped, CSS inlined)        ── shipped
                         └──► AST walk ──► TXT                    ── shipped
                         └──► HTML ──► WebView2 PrintToPdfAsync ──► PDF   (3.2)
 
-.pdf ── pypdfium2 textpage ──► TXT                              ── 3.1
-                          └──► (3.2) structure inference ──► MD
-     ── pypdfium2 page.render(scale=2) ──► PIL ──► image pipeline ── 3.1
+.pdf ── pypdfium2 textpage ──► TXT                              ── shipped
+     ── pypdfium2 page.render(scale=2) ──► PIL ──► image pipeline ── shipped
+     ── (3.2) structure inference ──► MD
 ```
 
-The two families share nothing but the batch loop in `convert_files()`, which is
-why they are separate subphases: markdown is a parse, PDF input is a rasterise
-or an extract, and PDF *output* is a rendering engine. That is also why
-`pypdfium2` is not a dependency yet — an 8 MB library that nothing imports is
-weight without behaviour.
+The families share nothing but the batch loop in `convert_files()`: markdown is
+a parse, PDF input is a rasterise or an extract, and PDF *output* is a rendering
+engine — which is why they are separate subphases.
 
 Rules this pipeline has to keep:
 
 - **The gate answers without importing.** Availability is probed with
   `importlib.util.find_spec`, so the app decides whether document formats exist
-  before anything is rendered and the renderer stays off the startup path. The
-  import itself is a **literal statement inside a function**, because that is
-  what PyInstaller's bytecode analysis can see; a dynamic import would leave the
-  frozen bundle without a renderer. Both facts are pinned by tests.
-- **One writer per output format.** `ConverterRegistry.register()` raises on a
-  duplicate, so the document converter cannot also write `png`. PDF → image is
-  instead an extra **input** on the *image* converter — the same construction it
-  already uses for `VIDEO_INPUT_FORMATS` — which rasterises page 1 to a temp PNG
-  and runs the ordinary Pillow path.
+  before anything is rendered and neither library sits on the startup path. The
+  imports themselves are **literal statements inside functions**, because that
+  is what PyInstaller's bytecode analysis can see; a dynamic import would leave
+  the frozen bundle without a renderer or without `pdfium.dll`. Both facts are
+  pinned by tests.
+- **One writer per output format — so the family splits by output, not input.**
+  `ConverterRegistry.register()` raises on a duplicate format, and `txt` has two
+  legitimate producers: the Markdown walk and PDF text extraction. Hence
+  `MarkdownConverter` (md → html) and `PlainTextConverter` (md, pdf → txt). The
+  user-facing matrix is unchanged, and the alternative — per-pair routing in the
+  registry — would change the matrix rule for image, video and audio too
+  (DECISIONS 2026-12-12).
+- **PDF → image is an extra input, not a second writer.** The image converter
+  declares `pdf` the way it already declares `VIDEO_INPUT_FORMATS`: it
+  rasterises page 1 to a temp PNG and runs the ordinary Pillow path, so quality,
+  transparency and ICO sizes apply to a page exactly as to a photo.
 - **One input row, one output.** `ConversionResult.outputs` holds one
   `(input, output)` pair per input, and that pairing is what maps a finished
   file back onto its row (`output_paths` is shorter whenever a file fails). So
-  3.1 converts a PDF's **first page**; one-image-per-page needs a contract
+  PDF → image converts the **first page**; one-image-per-page needs a contract
   change and is deferred (DECISIONS 2026-12-12).
+- **Text output invents nothing.** `pdf → txt` returns the PDF's own text layer
+  in page order; headings and paragraphs are *not* reconstructed. That is 3.2's
+  job, and mixing the two would fill a "plain text" file with guessed structure.
 - **Raw HTML is escaped.** `mistune` passes `<script>` through by default, and
   the app rendering a converted document in its own webview would be script
   execution with `FluxAPI` bound. Converted documents are files on disk, never
@@ -371,7 +380,7 @@ The app's runtime dependencies are deliberately minimal (Architecture decision 3
 | `pillow-heif` | HEIF/HEIC decode/encode | 2.32 MB; registers a Pillow opener. Capability-gated so a build without it still runs. |
 | `pywebview` | Desktop shell | Platform backend resolved at runtime |
 | `mistune` | Markdown parse → HTML / AST | Phase 3.0. 0.25 MB on disk, **42 KB in the frozen bundle** (PYZ-compressed, plugin modules included). BSD-3. Capability-gated, and imported lazily — the gate answers with `find_spec`. |
-| `pypdfium2` | PDF text extraction and page rasterisation | Phase **3.1**, not yet a dependency. 8.14 MB (7.5 MB of it `pdfium.dll`). BSD-3 over Apache-2.0 PDFium. Deferred because nothing imports it until a PDF conversion exists. |
+| `pypdfium2` | PDF text extraction, page rasterisation | 8.14 MB of payload (7.5 MB of it `pdfium.dll`, collected by `hook-pypdfium2_raw`). BSD-3 over Apache-2.0 PDFium. Imported lazily in `documents.py` and `image_converter.py`, gated with `find_spec`. |
 
 **In-process third-party code is a licence boundary, not just a size one.**
 `ffmpeg` is GPLv3 and stays a *subprocess* (argv and pipes), so the GPL reaches

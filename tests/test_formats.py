@@ -32,8 +32,10 @@ from flux.services.audio_converter import mp3_quality, opus_bitrate
 from flux.services.documents import (
     MARKDOWN_INPUT_FORMATS,
     MARKDOWN_OUTPUT_FORMATS,
-    markdown_available,
+    PDF_INPUT_FORMATS,
+    TEXT_OUTPUT_FORMATS,
 )
+from flux.services.documents_converter import MarkdownConverter, PlainTextConverter
 from flux.services.ffmpeg import (
     AUDIO_OUTPUT_FORMATS,
     VIDEO_INPUT_FORMATS,
@@ -72,16 +74,32 @@ def _available_audio_outputs() -> list[str]:
     ]
 
 
+# The document targets, in the order the dev mock lists them. Two converters
+# write them: Markdown writes html, plain text writes txt.
+DOCUMENT_OUTPUT_FORMATS = ("html", "txt")
+
+
 def _available_document_outputs() -> list[str]:
     """The document targets this build can write, in matrix order.
 
-    Gated on the Markdown renderer the same way the video rows are gated on
-    ffmpeg: the converter declares no formats without it, so the backend list
-    shrinks and the static mock has to be trimmed to match.
+    Each converter is gated on its own library, so this is the union of what
+    both actually offer - a build with the PDF reader but no Markdown renderer
+    still converts PDFs to text.
     """
-    if not markdown_available():
-        return []
-    return list(MARKDOWN_OUTPUT_FORMATS)
+    offered = set(MarkdownConverter().supported_output_formats) | set(
+        PlainTextConverter().supported_output_formats
+    )
+    return [fmt for fmt in DOCUMENT_OUTPUT_FORMATS if fmt in offered]
+
+
+def _available_document_inputs() -> list[str]:
+    """The document rows this build can convert, in the mock's order."""
+    offered: list[str] = []
+    for converter in (MarkdownConverter(), PlainTextConverter()):
+        for fmt in converter.supported_input_formats:
+            if fmt not in offered:
+                offered.append(fmt)
+    return offered
 
 
 def _strip_unavailable_from_mock(items: list[str]) -> list[str]:
@@ -184,16 +202,20 @@ def test_frontend_mock_matches_backend_formats() -> None:
         inputs = [item for item in inputs if item not in VIDEO_INPUT_FORMATS]
         outputs = _strip_unavailable_from_mock(outputs)
 
-    if markdown_available():
-        # Markdown is gated on a bundled library rather than an external
-        # binary, so in a normal checkout it is always present - but the rule
-        # is the same one, and the branch keeps this test honest on a build
-        # with the dependency removed.
-        expected_inputs += list(MARKDOWN_INPUT_FORMATS)
-        expected_outputs += _available_document_outputs()
-    else:
+    # Documents are gated on bundled libraries rather than an external binary,
+    # so in a normal checkout they are always present - but the rule is the same
+    # one, and the branches keep this test honest on a build with a dependency
+    # removed: the static mock entry cannot reach the user, the backend shrinks.
+    document_inputs = _available_document_inputs()
+    document_outputs = _available_document_outputs()
+    expected_inputs += document_inputs
+    expected_outputs += document_outputs
+    if "md" not in document_inputs:
         inputs = [item for item in inputs if item not in MARKDOWN_INPUT_FORMATS]
-        outputs = [item for item in outputs if item not in MARKDOWN_OUTPUT_FORMATS]
+    if "pdf" not in document_inputs:
+        inputs = [item for item in inputs if item not in PDF_INPUT_FORMATS]
+    missing_documents = set(DOCUMENT_OUTPUT_FORMATS) - set(document_outputs)
+    outputs = [item for item in outputs if item not in missing_documents]
 
     assert inputs == expected_inputs
     assert outputs == expected_outputs
@@ -290,8 +312,34 @@ def test_picker_offers_every_supported_input_format() -> None:
     assert match, "pickFiles file_types filter not found"
 
     patterns = match.group("patterns")
-    for fmt in (*INPUT_FORMATS, *VIDEO_INPUT_FORMATS, *MARKDOWN_INPUT_FORMATS):
+    for fmt in (
+        *INPUT_FORMATS,
+        *VIDEO_INPUT_FORMATS,
+        *MARKDOWN_INPUT_FORMATS,
+        *PDF_INPUT_FORMATS,
+    ):
         assert f"*.{fmt}" in patterns, f"pickFiles filter is missing *.{fmt}"
+
+
+def test_a_pdf_row_offers_text_and_stills_but_never_html() -> None:
+    """The derived matrix for the PDF row, which two converters feed.
+
+    Plain text comes from the PDF's text layer and the still targets come from
+    the image converter rasterising page one. HTML is absent by construction:
+    it is written from Markdown, and a PDF is not Markdown.
+    """
+    targets = FluxAPI().getSupportedFormats()["targets"]
+    pdf_targets = set(targets["pdf"])
+
+    assert "txt" in pdf_targets
+    assert "html" not in pdf_targets
+    # Every image target, because the page becomes an ordinary still.
+    assert set(OUTPUT_FORMATS) <= pdf_targets
+    # No video or audio target: a PDF is not a clip.
+    assert not pdf_targets & set(_available_video_outputs())
+    assert not pdf_targets & set(_available_audio_outputs())
+    # The Markdown row keeps both document targets and gains nothing.
+    assert set(targets["md"]) == {"html", "txt"}
 
 
 def test_image_inputs_are_previewable_and_video_inputs_get_a_frame() -> None:

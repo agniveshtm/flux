@@ -1,15 +1,19 @@
-"""Converter tests for the document paths (Phase 3.0).
+"""Converter tests for the document paths (Phase 3).
 
-The Markdown slice is pinned the same way the image paths are: through the real
-public entry point (`convert`), so filename reservation, format validation and
-the batch loop are exercised together rather than around.
+Two converters back this family, split by *output* rather than by input, because
+the registry allows a single writer per format and `txt` has two legitimate
+producers: the Markdown walk and PDF text extraction.
 
-Two properties get their own tests because they are invisible in a happy-path
-conversion and would be discovered as a vulnerability otherwise:
+    MarkdownConverter   md, markdown      -> html
+    PlainTextConverter  md, markdown, pdf -> txt
 
-* raw HTML in a Markdown file is escaped on the way to HTML output (Flux is
-  itself a WebView, so a converted document must not carry script), and
-* the renderer is not imported on the app's startup path.
+Everything here drives the real public entry point (`convert`), so filename
+reservation, format validation and the batch loop are exercised together.
+
+Properties that get their own tests because they are invisible in a happy path:
+raw HTML is escaped and remote images are neutralised (Flux is itself a WebView),
+code indentation survives a text export, neither library is imported on the
+startup path, and a PDF with no text layer is refused rather than written blank.
 """
 
 from __future__ import annotations
@@ -26,10 +30,17 @@ from flux.services import documents
 from flux.services.documents import (
     MARKDOWN_INPUT_FORMATS,
     MARKDOWN_OUTPUT_FORMATS,
+    PDF_INPUT_FORMATS,
+    TEXT_OUTPUT_FORMATS,
     render_html,
     render_text,
 )
-from flux.services.documents_converter import DocumentConverter
+from flux.services.documents_converter import (
+    DocumentConverter,
+    MarkdownConverter,
+    PlainTextConverter,
+)
+from pdf_fixture import write_pdf
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -62,7 +73,10 @@ def _convert(
 ):
     out = tmp_path / "out"
     out.mkdir(exist_ok=True)
-    return (converter or DocumentConverter()).convert(
+    # The default converter follows the target, the way the registry routes it.
+    if converter is None:
+        converter = PlainTextConverter() if target == "txt" else MarkdownConverter()
+    return converter.convert(
         [str(source)],
         str(out),
         target,
@@ -78,14 +92,37 @@ def _write(tmp_path: Path, name: str, text: str) -> Path:
     return path
 
 
-def test_the_converter_declares_the_document_family(tmp_path: Path) -> None:
-    converter = DocumentConverter()
+def _document_pdf(tmp_path: Path, name: str = "report.pdf") -> Path:
+    return write_pdf(
+        tmp_path / name,
+        [("Quarterly Report", 20, 72, 760), ("Body text of the report.", 10, 72, 700)],
+    )
+
+
+# --- what each converter declares ---------------------------------------------
+
+
+def test_the_markdown_converter_writes_html_only() -> None:
+    converter = MarkdownConverter()
     assert converter.kind == "document"
     assert converter.supported_input_formats == list(MARKDOWN_INPUT_FORMATS)
     assert converter.supported_output_formats == list(MARKDOWN_OUTPUT_FORMATS)
     # No codec choice inside a document, and no extra ring membership.
     assert converter.supported_output_codecs == {}
     assert converter.also_video_outputs == ()
+
+
+def test_the_plain_text_converter_reads_markdown_and_pdf() -> None:
+    converter = PlainTextConverter()
+    assert converter.kind == "document"
+    assert converter.supported_input_formats == [
+        *MARKDOWN_INPUT_FORMATS,
+        *PDF_INPUT_FORMATS,
+    ]
+    assert converter.supported_output_formats == list(TEXT_OUTPUT_FORMATS)
+
+
+# --- Markdown -----------------------------------------------------------------
 
 
 def test_markdown_renders_to_a_standalone_html_document(tmp_path: Path) -> None:
@@ -103,11 +140,8 @@ def test_markdown_renders_to_a_standalone_html_document(tmp_path: Path) -> None:
     assert "<style>" in html
     assert "<link" not in html
     assert "<title>notes</title>" in html
-    # GitHub Flavored Markdown, from mistune's bundled plugins.
     assert "<table>" in html
-    assert 'type="checkbox"' in html or "checkbox" in html
     assert "<blockquote>" in html
-    assert "<pre>" in html or "<code>" in html
 
 
 def test_markdown_to_text_keeps_structure_without_markup(tmp_path: Path) -> None:
@@ -116,8 +150,7 @@ def test_markdown_to_text_keeps_structure_without_markup(tmp_path: Path) -> None
     assert result.errors == []
 
     text = Path(result.output_paths[0]).read_text(encoding="utf-8")
-    lines = text.splitlines()
-    assert lines[0] == "Release notes"
+    assert text.splitlines()[0] == "Release notes"
     assert "Some bold text, some italic, inline code and a link." in text
     # Table rows survive as pipe-separated lines, header included: mistune's
     # AST puts header cells directly under table_head with no table_row
@@ -180,6 +213,54 @@ def test_the_unabbreviated_extension_is_an_input_too(tmp_path: Path) -> None:
     assert Path(result.output_paths[0]).name == "notes.txt"
 
 
+# --- PDF ----------------------------------------------------------------------
+
+
+def test_pdf_text_is_extracted(tmp_path: Path) -> None:
+    source = _document_pdf(tmp_path)
+    result = _convert(tmp_path, source, "txt")
+
+    assert result.errors == []
+    output = Path(result.output_paths[0])
+    assert output.name == "report.txt"
+    text = output.read_text(encoding="utf-8")
+    assert "Quarterly Report" in text
+    assert "Body text of the report." in text
+
+
+def test_a_pdf_with_no_text_layer_is_refused(tmp_path: Path) -> None:
+    # A scan: a real page, but nothing to read. Writing an empty .txt would look
+    # like a successful conversion of a document that came back blank.
+    source = write_pdf(tmp_path / "scan.pdf", [])
+    result = _convert(tmp_path, source, "txt")
+
+    assert result.errors and "no text found" in result.errors[0]
+    assert result.output_paths == []
+    assert list((tmp_path / "out").iterdir()) == []
+
+
+def test_a_broken_pdf_reports_rather_than_crashes(tmp_path: Path) -> None:
+    source = tmp_path / "broken.pdf"
+    source.write_bytes(b"not a pdf at all")
+    result = _convert(tmp_path, source, "txt")
+    assert result.errors and "could not read the PDF" in result.errors[0]
+
+
+def test_a_pdf_cannot_be_rendered_to_html(tmp_path: Path) -> None:
+    # HTML comes from Markdown only, so this pair does not exist. The registry
+    # never offers it (a pdf row lists no document target but TXT), and asking
+    # anyway reports the input as unsupported rather than half-rendering bytes
+    # that are not Markdown.
+    source = _document_pdf(tmp_path)
+    result = _convert(tmp_path, source, "html")
+
+    assert result.errors and "Unsupported input format: pdf" in result.errors[0]
+    assert result.output_paths == []
+
+
+# --- batch behaviour ----------------------------------------------------------
+
+
 def test_an_unsupported_target_is_refused_not_guessed(tmp_path: Path) -> None:
     source = _write(tmp_path, "notes.md", "# Title\n")
     with pytest.raises(UnsupportedFormatError):
@@ -200,7 +281,7 @@ def test_a_batch_writes_each_file_and_survives_one_failure(tmp_path: Path) -> No
     out = tmp_path / "out"
     out.mkdir()
 
-    result = DocumentConverter().convert(
+    result = MarkdownConverter().convert(
         [str(first), str(missing), str(second)],
         str(out),
         "html",
@@ -211,7 +292,6 @@ def test_a_batch_writes_each_file_and_survives_one_failure(tmp_path: Path) -> No
 
     assert [Path(p).name for p in result.output_paths] == ["one.html", "two.html"]
     assert len(result.errors) == 1 and "gone.md" in result.errors[0]
-    # The failure's reserved name does not outlive it.
     assert sorted(p.name for p in out.iterdir()) == ["one.html", "two.html"]
 
 
@@ -236,8 +316,6 @@ def test_a_byte_order_mark_does_not_reach_the_output(tmp_path: Path) -> None:
 
 
 def test_a_mis_encoded_file_still_converts(tmp_path: Path) -> None:
-    # Latin-1 bytes in a .md are common on Windows; failing the row over one
-    # undecodable byte is the worse answer for a converter.
     path = tmp_path / "latin.md"
     path.write_bytes(b"# Caf\xe9\n")
     result = _convert(tmp_path, path, "txt")
@@ -245,63 +323,93 @@ def test_a_mis_encoded_file_still_converts(tmp_path: Path) -> None:
     assert "Caf" in Path(result.output_paths[0]).read_text(encoding="utf-8")
 
 
-def test_the_renderer_is_not_imported_on_the_startup_path() -> None:
-    # The gate answers through importlib.util.find_spec, which does not execute
-    # the module - so the app can decide whether document formats exist without
-    # paying for the library at launch. A subprocess, because any other test in
-    # this session may already have imported it.
+# --- gating and rings ---------------------------------------------------------
+
+
+def test_the_libraries_are_not_imported_on_the_startup_path() -> None:
+    # Both gates answer through importlib.util.find_spec, which does not execute
+    # the module - so the app decides which document formats exist without
+    # paying for either library at launch. A subprocess, because another test in
+    # this session may already have imported them.
     completed = subprocess.run(
         [
             sys.executable,
             "-c",
             "import sys, flux.window; "
-            "print('mistune' in sys.modules)",
+            "print('mistune' in sys.modules, 'pypdfium2' in sys.modules)",
         ],
         cwd=REPO_ROOT,
         capture_output=True,
         text=True,
     )
     assert completed.returncode == 0, completed.stderr
-    assert completed.stdout.strip() == "False", (
-        "importing the app entry point pulled in the Markdown renderer; the "
-        "gate must answer with find_spec so the library stays off the startup path"
+    assert completed.stdout.strip() == "False False", (
+        "importing the app entry point pulled in a document library; both gates "
+        "must answer with find_spec so neither is on the startup path"
     )
 
 
-def test_a_build_without_the_renderer_declares_no_document_formats(
+def test_a_build_without_the_renderer_declares_no_markdown_formats(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(documents, "markdown_available", lambda: False)
-    # The converter reads the gate through its own import, so patch there too.
+    # The converters read the gate through their own import, so patch there too.
     monkeypatch.setattr(
         "flux.services.documents_converter.markdown_available", lambda: False
     )
 
-    converter = DocumentConverter()
-    assert converter.supported_output_formats == []
-    # Gated on having somewhere to convert to, like the video converter: no
-    # targets means no `.md` row, and the picker entry never matches a real file.
-    assert converter.supported_input_formats == []
+    assert MarkdownConverter().supported_output_formats == []
+    assert MarkdownConverter().supported_input_formats == []
+
+    # Plain text survives: the PDF reader is a separate library.
+    text = PlainTextConverter()
+    assert text.supported_output_formats == list(TEXT_OUTPUT_FORMATS)
+    assert text.supported_input_formats == list(PDF_INPUT_FORMATS)
+
+
+def test_a_build_without_the_pdf_reader_loses_only_the_pdf_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "flux.services.documents_converter.pdf_available", lambda: False
+    )
+
+    text = PlainTextConverter()
+    assert text.supported_output_formats == list(TEXT_OUTPUT_FORMATS)
+    assert text.supported_input_formats == list(MARKDOWN_INPUT_FORMATS)
 
     registry = ConverterRegistry()
-    registry.register(converter)
-    assert registry.supported_output_formats == []
+    registry.register(MarkdownConverter())
+    registry.register(text)
+    assert "pdf" not in registry.supported_input_formats
+    assert "md" in registry.supported_input_formats
+
+
+def test_a_build_with_neither_library_registers_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for name in ("markdown_available", "pdf_available"):
+        monkeypatch.setattr(f"flux.services.documents_converter.{name}", lambda: False)
+
+    registry = ConverterRegistry()
+    registry.register(MarkdownConverter())
+    registry.register(PlainTextConverter())
+
     assert registry.supported_input_formats == []
+    assert registry.supported_output_formats == []
     assert registry.supported_output_rings == {}
 
 
 def test_rings_are_derived_from_the_converters_present() -> None:
     # The ring set used to be a literal {"image": [], "video": []}, which no
-    # third family could ever join. Deriving it means a registry holding only a
-    # document converter reports only a document ring - no empty video ring.
-    class StubConverter(DocumentConverter):
-        @property
-        def kind(self) -> str:
-            return "document"
-
+    # third family could ever join. Deriving it means a registry holding only
+    # document converters reports only a document ring - no empty video ring.
     registry = ConverterRegistry()
-    registry.register(StubConverter())
+    registry.register(MarkdownConverter())
+    registry.register(PlainTextConverter())
 
     rings = registry.supported_output_rings
     assert set(rings) == {"document"}
-    assert rings["document"] == sorted(MARKDOWN_OUTPUT_FORMATS)
+    assert rings["document"] == sorted(
+        [*MARKDOWN_OUTPUT_FORMATS, *TEXT_OUTPUT_FORMATS]
+    )

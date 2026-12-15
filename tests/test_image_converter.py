@@ -21,6 +21,8 @@ from PIL import Image, ImageCms
 from PIL.IcoImagePlugin import IcoImageFile
 
 from flux.converter import UnsupportedFormatError
+from pdf_fixture import write_pdf
+
 from flux.services.image_converter import (
     OUTPUT_FORMATS,
     PillowImageConverter,
@@ -667,3 +669,44 @@ def test_unknown_output_format_is_rejected(
 
     with pytest.raises(UnsupportedFormatError):
         _convert(converter, source, tmp_path, "tiff")
+
+def test_a_pdfs_first_page_converts_to_an_image(
+    tmp_path: Path, converter: PillowImageConverter
+) -> None:
+    """A PDF's first page is rasterised, then travels the ordinary pipeline.
+
+    The document converter cannot write `png` (one writer per format), so the
+    image converter declares `pdf` as an input the same way it already declares
+    video containers - and every image option then applies to the page exactly
+    as it does to a photo. First page only: one input row produces one output.
+    """
+    source = write_pdf(
+        tmp_path / "page.pdf",
+        [("Quarterly Report", 20, 72, 760), ("Body text.", 10, 72, 700)],
+    )
+
+    result = converter.convert(
+        [str(source)], str(tmp_path), "png", {}, lambda a, b: None, Event()
+    )
+
+    assert not result.errors, result.errors
+    output = Path(result.output_paths[0])
+    assert output.name == "page.png"
+    with Image.open(output) as image:
+        # scale 2 on an A4 page is ~1190x1684, and it must not be a blank sheet.
+        assert image.width > 1000 and image.height > 1400
+        assert image.convert("L").getextrema()[0] < 250, "the page rendered blank"
+
+
+def test_an_empty_pdf_is_refused_rather_than_written(
+    tmp_path: Path, converter: PillowImageConverter
+) -> None:
+    source = tmp_path / "empty.pdf"
+    source.write_bytes(b"not a pdf at all")
+
+    result = converter.convert(
+        [str(source)], str(tmp_path), "png", {}, lambda a, b: None, Event()
+    )
+
+    assert result.errors
+    assert not result.output_paths

@@ -50,3 +50,35 @@ def test_the_gate_answers_without_importing_the_package() -> None:
         "mistune must not be imported at module scope; the app decides whether "
         "document formats exist before anything is rendered"
     )
+
+IMAGE_CONVERTER = (
+    Path(__file__).resolve().parents[1]
+    / "src"
+    / "flux"
+    / "services"
+    / "image_converter.py"
+)
+
+
+def test_the_pdf_engine_is_imported_statically_in_both_readers() -> None:
+    """`pdfium.dll` is collected only if the analysis reaches pypdfium2.
+
+    Two modules import it - `documents.py` for text extraction and
+    `image_converter.py` for rasterising a page - and both must do it with a
+    literal in-function statement. A dynamic import compiles and passes every
+    conversion test in a source checkout, while the frozen build ships no PDF
+    engine at all: the formats would be offered and then fail.
+    """
+    for path in (DOCUMENTS, IMAGE_CONVERTER):
+        source = path.read_text(encoding="utf-8")
+        assert re.search(r"^\s+import pypdfium2 as \w+$", source, re.MULTILINE), (
+            f"{path.name} must import pypdfium2 with a literal statement inside "
+            "a function so hook-pypdfium2_raw collects pdfium.dll"
+        )
+        assert not re.search(r"^import pypdfium2", source, re.MULTILINE), (
+            f"{path.name} must not import pypdfium2 at module scope; the gate "
+            "answers without loading the PDF engine"
+        )
+        assert "importlib.import_module" not in source, (
+            f"{path.name} must not reach the PDF engine dynamically"
+        )

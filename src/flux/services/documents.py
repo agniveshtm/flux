@@ -19,7 +19,14 @@ from importlib.util import find_spec
 # still write. Both are the same format, and `md` is the canonical output-style
 # name - the same relationship `jpg`/`jpeg` has in the image converter.
 MARKDOWN_INPUT_FORMATS = ("md", "markdown")
-MARKDOWN_OUTPUT_FORMATS = ("html", "txt")
+PDF_INPUT_FORMATS = ("pdf",)
+
+# HTML is the rich rendering of Markdown, so only the Markdown converter writes
+# it. Plain text is a *different operation* with a different set of inputs - the
+# same walk over Markdown, and text extraction from a PDF - so it has its own
+# converter; `txt` can only have one writer (see the ADR of 2026-12-12).
+MARKDOWN_OUTPUT_FORMATS = ("html",)
+TEXT_OUTPUT_FORMATS = ("txt",)
 
 # Tables, strikethrough, task lists and footnotes are the parts of GitHub
 # Flavored Markdown a README or a notes file actually uses, and mistune ships
@@ -33,6 +40,56 @@ def markdown_available() -> bool:
         return find_spec("mistune") is not None
     except (ImportError, ValueError):
         return False
+
+
+def pdf_available() -> bool:
+    """Whether the PDF reader is installed in this build."""
+    try:
+        return find_spec("pypdfium2") is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def pdf_to_text(source: Path) -> str:
+    """Extract a PDF's text layer, page by page, in reading order.
+
+    Returns an empty string when the document has no text layer at all - a
+    scanned page is pixels, not characters. Callers must report that rather than
+    write a blank file that looks like a successful conversion.
+
+    The extraction itself is deliberately plain: text order within a page comes
+    from the PDF, and no attempt is made to recover paragraphs or headings. That
+    is the Markdown reconstruction's job (a later subphase), and mixing the two
+    would make a "text" output full of invented structure.
+    """
+    import pypdfium2 as pdfium
+
+    document = pdfium.PdfDocument(str(source))
+    try:
+        pages: list[str] = []
+        for index in range(len(document)):
+            text = document[index].get_textpage().get_text_range()
+            if not text:
+                continue
+            # One blank line between pages, none inside them: a page break is
+            # information, the trailing whitespace of a line is not.
+            cleaned = "\n".join(
+                line.rstrip() for line in _strip_control(text).splitlines()
+            ).strip()
+            if cleaned:
+                pages.append(cleaned)
+    finally:
+        document.close()
+    return "\n\n".join(pages)
+
+
+def _strip_control(text: str) -> str:
+    """Drop the control characters PDFium emits for glyphs it cannot map.
+
+    An unmapped glyph comes back as a C0 control code rather than nothing, which
+    would otherwise be written into the converted file.
+    """
+    return "".join(char for char in text if char.isprintable() or char in " \t\n")
 
 
 def render_html(source: str, title: str) -> str:
