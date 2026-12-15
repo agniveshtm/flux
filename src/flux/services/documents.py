@@ -13,6 +13,7 @@ document is actually converted), and the gate needs no import to answer.
 from __future__ import annotations
 
 import html
+import unicodedata
 from importlib.util import find_spec
 
 # .md is the everyday extension; .markdown is the unabbreviated one some editors
@@ -84,12 +85,23 @@ def pdf_to_text(source: Path) -> str:
 
 
 def _strip_control(text: str) -> str:
-    """Drop the control characters PDFium emits for glyphs it cannot map.
+    """Drop the control codes PDFium emits for glyphs it cannot map.
 
     An unmapped glyph comes back as a C0 control code rather than nothing, which
     would otherwise be written into the converted file.
+
+    Only control codes are removed — `unicodedata.category` "Cc". `isprintable()`
+    would be shorter but wrong: it also excludes Unicode *format* characters such
+    as ZWNJ (U+200C) and ZWJ (U+200D), which are ordinary orthography in Persian,
+    Arabic and every Indic script. Stripping those silently glues words together
+    in the converted text, in exactly the documents whose text is hardest to
+    check by eye.
     """
-    return "".join(char for char in text if char.isprintable() or char in " \t\n")
+    return "".join(
+        char
+        for char in text
+        if char in "\t\n\r" or unicodedata.category(char) != "Cc"
+    )
 
 
 def render_html(source: str, title: str) -> str:

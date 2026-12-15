@@ -74,6 +74,31 @@ OUTPUT_FORMATS = ("jpg", "png", "webp", "ico", "gif") + (
 # alpha become that index; anything above is flattened opaque.
 _GIF_TRANSPARENCY_THRESHOLD = 128
 
+# A PDF page is rasterised at this scale - roughly 144 DPI, sharp enough to read
+# and small enough that an A4 page is ~1190x1684. The pixel ceiling exists
+# because a page's size is whatever the file says it is: at a fixed scale a
+# poster-sized (or hostile) MediaBox would allocate gigabytes. Whichever is
+# smaller wins, so ordinary pages keep the scale and absurd ones are clamped.
+_PDF_RENDER_SCALE = 2
+_PDF_RENDER_MAX_EDGE = 4000
+
+
+def _pdf_render_scale(page_size: tuple[float, float]) -> float:
+    """The render scale for a page, capped so the bitmap cannot explode.
+
+    A PDF's page size is arbitrary and comes from the file: a MediaBox measured
+    in metres renders, at a fixed scale, to a bitmap of billions of pixels -
+    which allocates until the conversion dies, and takes the app with it. The
+    scale is bounded by the *longest edge in pixels* rather than fixed, so an
+    ordinary A4 page still renders at 2 (about 144 DPI) and a poster-sized one
+    is scaled down to the same ceiling.
+    """
+    width, height = page_size
+    longest = max(float(width), float(height))
+    if longest <= 0:
+        raise RuntimeError("this PDF has a page with no area")
+    return min(_PDF_RENDER_SCALE, _PDF_RENDER_MAX_EDGE / longest)
+
 # Frames per second for a video -> GIF encode when the caller does not say.
 # The report's palette chain uses fps=15: smooth enough to read as motion,
 # slow enough that a clip does not explode into a multi-megabyte file.
@@ -351,7 +376,8 @@ class PillowImageConverter(BaseConverter):
             try:
                 if len(document) == 0:
                     raise RuntimeError("this PDF has no pages")
-                bitmap = document[0].render(scale=2)
+                page = document[0]
+                bitmap = page.render(scale=_pdf_render_scale(page.get_size()))
                 bitmap.to_pil().save(page_path, format="PNG")
             finally:
                 document.close()

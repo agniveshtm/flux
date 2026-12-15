@@ -7,8 +7,11 @@ producers: the Markdown walk and PDF text extraction.
     MarkdownConverter   md, markdown      -> html
     PlainTextConverter  md, markdown, pdf -> txt
 
-Everything here drives the real public entry point (`convert`), so filename
-reservation, format validation and the batch loop are exercised together.
+The conversion tests drive the real public entry point (`convert`), so
+filename reservation, format validation and the batch loop are exercised
+together. The tests that call `render_html` or `render_text` directly are
+the ones about the renderer itself - escaping, remote images, indentation -
+where routing a document through the batch loop would only add noise.
 
 Properties that get their own tests because they are invisible in a happy path:
 raw HTML is escaped and remote images are neutralised (Flux is itself a WebView),
@@ -413,3 +416,20 @@ def test_rings_are_derived_from_the_converters_present() -> None:
     assert rings["document"] == sorted(
         [*MARKDOWN_OUTPUT_FORMATS, *TEXT_OUTPUT_FORMATS]
     )
+
+def test_format_characters_survive_text_extraction() -> None:
+    """Only control codes are stripped, not Unicode format marks.
+
+    ZWNJ (U+200C) and ZWJ (U+200D) are ordinary orthography in Persian, Arabic
+    and every Indic script. `str.isprintable()` excludes them, so stripping
+    non-printables that way would silently glue words together - in exactly the
+    documents whose output nobody can proofread by eye.
+    """
+    from flux.services.documents import _strip_control
+
+    persian = "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645"  # میخواهم, with ZWNJ
+    assert _strip_control(persian) == persian
+    # The C0 codes PDFium emits for unmappable glyphs still go.
+    assert _strip_control("a\x02b\x1fc") == "abc"
+    # Whitespace survives.
+    assert _strip_control("a\tb\nc") == "a\tb\nc"

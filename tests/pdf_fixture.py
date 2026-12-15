@@ -18,8 +18,16 @@ def _escape(text: str) -> str:
     return text.replace("\\", r"\\").replace("(", r"\(").replace(")", r"\)")
 
 
-def minimal_pdf(runs: list[tuple[str, int, int, int]]) -> bytes:
-    """Build a one-page PDF; each run is ``(text, font_size, x, y)``."""
+def minimal_pdf(
+    runs: list[tuple[str, int, int, int]],
+    page_size: tuple[int, int] = (595, 842),
+) -> bytes:
+    """Build a one-page PDF; each run is ``(text, font_size, x, y)``.
+
+    ``page_size`` exists so a test can present a page whose size is absurd - a
+    PDF's MediaBox is whatever the file says it is, and rendering it at a fixed
+    scale is how a conversion ends up allocating gigabytes.
+    """
     if runs:
         parts = []
         for text, size, x, y in runs:
@@ -30,12 +38,14 @@ def minimal_pdf(runs: list[tuple[str, int, int, int]]) -> bytes:
     else:
         content = b""  # a page with no text layer at all, like a scan
 
+    width, height = page_size
     objects = [
         b"<< /Type /Catalog /Pages 2 0 R >>",
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
         (
-            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] "
-            b"/Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>"
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 "
+            + f"{width} {height}".encode()
+            + b"] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>"
         ),
         b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
         b"<< /Length " + str(len(content)).encode() + b" >>\nstream\n"
@@ -62,7 +72,9 @@ def minimal_pdf(runs: list[tuple[str, int, int, int]]) -> bytes:
 
 
 def write_pdf(
-    path: pathlib.Path, runs: list[tuple[str, int, int, int]]
+    path: pathlib.Path,
+    runs: list[tuple[str, int, int, int]],
+    page_size: tuple[int, int] = (595, 842),
 ) -> pathlib.Path:
-    path.write_bytes(minimal_pdf(runs))
+    path.write_bytes(minimal_pdf(runs, page_size))
     return path

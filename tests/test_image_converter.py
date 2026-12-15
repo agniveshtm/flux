@@ -24,6 +24,7 @@ from flux.converter import UnsupportedFormatError
 from pdf_fixture import write_pdf
 
 from flux.services.image_converter import (
+    _PDF_RENDER_MAX_EDGE,
     OUTPUT_FORMATS,
     PillowImageConverter,
     _avif_available,
@@ -698,7 +699,7 @@ def test_a_pdfs_first_page_converts_to_an_image(
         assert image.convert("L").getextrema()[0] < 250, "the page rendered blank"
 
 
-def test_an_empty_pdf_is_refused_rather_than_written(
+def test_a_broken_pdf_reports_rather_than_writing_an_output(
     tmp_path: Path, converter: PillowImageConverter
 ) -> None:
     source = tmp_path / "empty.pdf"
@@ -710,3 +711,30 @@ def test_an_empty_pdf_is_refused_rather_than_written(
 
     assert result.errors
     assert not result.output_paths
+
+def test_an_oversized_page_is_clamped_instead_of_allocated(
+    tmp_path: Path, converter: PillowImageConverter
+) -> None:
+    """A page's size is whatever the file claims, so the scale has to be bounded.
+
+    At a fixed scale 2, a 14400pt (200 inch) MediaBox renders to a 28800px
+    square - about 3 GB of pixels - and the conversion dies taking the app with
+    it. The scale is capped by the longest edge in pixels instead, so an
+    ordinary A4 page keeps scale 2 and an absurd one is scaled down.
+    """
+    source = write_pdf(
+        tmp_path / "poster.pdf",
+        [("Poster", 200, 72, 9000)],
+        page_size=(14400, 14400),
+    )
+
+    result = converter.convert(
+        [str(source)], str(tmp_path), "png", {}, lambda a, b: None, Event()
+    )
+
+    assert not result.errors, result.errors
+    with Image.open(Path(result.output_paths[0])) as image:
+        assert max(image.size) <= _PDF_RENDER_MAX_EDGE, (
+            f"page rendered at {image.size}, above the {_PDF_RENDER_MAX_EDGE}px cap"
+        )
+        assert max(image.size) > 1000, "the clamp must not shrink a page to nothing"
