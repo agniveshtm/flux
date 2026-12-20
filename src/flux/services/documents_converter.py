@@ -26,16 +26,19 @@ from flux.converter import (
     normalize_format,
 )
 from flux.services.documents import (
+    MARKDOWN_FROM_PDF_OUTPUT_FORMATS,
     MARKDOWN_INPUT_FORMATS,
     MARKDOWN_OUTPUT_FORMATS,
     PDF_INPUT_FORMATS,
     TEXT_OUTPUT_FORMATS,
     markdown_available,
     pdf_available,
+    pdf_to_markdown,
     pdf_to_text,
     render_html,
     render_text,
 )
+from flux.services.pdf_print import PrintError, html_to_pdf, print_available
 
 
 class DocumentConverter(BaseConverter):
@@ -78,7 +81,12 @@ class DocumentConverter(BaseConverter):
 
 
 class MarkdownConverter(DocumentConverter):
-    """Markdown to one standalone HTML document."""
+    """Markdown to one standalone HTML document, or to a PDF of it."""
+
+    def __init__(self, printer: Callable[[str, Path], None] | None = None) -> None:
+        # Injected so the converter's own side is testable without a GUI: the
+        # real printer needs a live WebView2, which a headless run cannot start.
+        self._printer = printer
 
     @property
     def supported_input_formats(self) -> list[str]:
@@ -93,7 +101,13 @@ class MarkdownConverter(DocumentConverter):
     def supported_output_formats(self) -> list[str]:
         if not markdown_available():
             return []
-        return list(MARKDOWN_OUTPUT_FORMATS)
+        formats = list(MARKDOWN_OUTPUT_FORMATS)
+        # PDF output is a *print* of the HTML rendering, so it needs both the
+        # renderer and a working print engine; a build that can render but not
+        # print simply offers one fewer target.
+        if print_available():
+            formats.append("pdf")
+        return formats
 
     def convert(
         self,
@@ -121,10 +135,64 @@ class MarkdownConverter(DocumentConverter):
             return False, f"could not read {source.name}: {exc}"
 
         try:
-            rendered = render_html(text, source.stem)
+            # base_dir: relative image paths resolve against the source
+            # document's directory, not the output folder - the same anchor the
+            # print view needs.
+            rendered = render_html(text, source.stem, base_dir=source.parent)
         except Exception as exc:  # noqa: BLE001 - reported as a conversion error
             return False, f"{source.name}: could not render: {exc}"
+
+        if normalize_format(output_path.suffix) == "pdf":
+            return _print_to_pdf(rendered, output_path, self._printer)
         return _write_text(rendered, output_path)
+
+
+class PdfConverter(DocumentConverter):
+    """PDF to Markdown, with the structure inferred from the page.
+
+    One writer for `md`: Markdown is an *output* only here, so a `.md` row
+    never offers it back (a file is never a target of itself).
+    """
+
+    @property
+    def supported_input_formats(self) -> list[str]:
+        if not self.supported_output_formats:
+            return []
+        return list(PDF_INPUT_FORMATS)
+
+    @property
+    def supported_output_formats(self) -> list[str]:
+        if not pdf_available():
+            return []
+        return list(MARKDOWN_FROM_PDF_OUTPUT_FORMATS)
+
+    def convert(
+        self,
+        input_paths: list[str],
+        output_dir: str,
+        target_format: str,
+        options: dict,
+        progress_cb: Callable[[float, float], None],
+        cancel_event: Event,
+    ) -> ConversionResult:
+        del options
+        return self._convert_batch(
+            input_paths=input_paths,
+            output_dir=output_dir,
+            target_format=target_format,
+            encode_one=self._encode,
+            progress_cb=progress_cb,
+            cancel_event=cancel_event,
+        )
+
+    def _encode(self, source: Path, output_path: Path) -> tuple[bool, str | None]:
+        try:
+            markdown = pdf_to_markdown(source)
+        except Exception as exc:  # noqa: BLE001 - a broken or encrypted PDF
+            return False, f"could not read the PDF ({exc})"
+        if not markdown.strip():
+            return False, "no text found in this PDF"
+        return _write_text(markdown + "\n", output_path)
 
 
 class PlainTextConverter(DocumentConverter):
@@ -203,6 +271,20 @@ def _read_markdown(source: Path) -> str:
     mis-encoded byte is the worse answer for a converter.
     """
     return source.read_text(encoding="utf-8-sig", errors="replace")
+
+
+def _print_to_pdf(
+    html: str,
+    output_path: Path,
+    printer: Callable[[str, Path], None] | None,
+) -> tuple[bool, str | None]:
+    try:
+        (printer or html_to_pdf)(html, output_path)
+    except PrintError as exc:
+        return False, str(exc)
+    except Exception as exc:  # noqa: BLE001 - reported as a conversion error
+        return False, f"could not print {output_path.name}: {exc}"
+    return True, None
 
 
 def _write_text(text: str, output_path: Path) -> tuple[bool, str | None]:

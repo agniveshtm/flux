@@ -28,6 +28,7 @@ from flux.services import (
     FFmpegAudioConverter,
     FFmpegVideoConverter,
     MarkdownConverter,
+    PdfConverter,
     PillowImageConverter,
     PlainTextConverter,
     UpdateError,
@@ -123,6 +124,7 @@ class FluxAPI:
         # or a PDF.
         registry.register(MarkdownConverter())
         registry.register(PlainTextConverter())
+        registry.register(PdfConverter())
         return registry
 
     def attach_window(self, window: Any) -> None:

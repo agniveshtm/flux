@@ -87,7 +87,7 @@ const mockSupportedFormats = {
   output: [
     'jpg', 'png', 'webp', 'ico', 'gif', 'avif', 'heic',
     'mp4', 'webm', 'mkv', 'mov', 'avi', 'mp3', 'wav', 'aiff', 'opus',
-    'html', 'txt',
+    'html', 'txt', 'md', 'pdf',
   ],
   // Which converter writes each output format. The real matrix comes from
   // the bridge, which reports this from the converter registry; the copy
@@ -98,7 +98,7 @@ const mockSupportedFormats = {
     gif: 'image', avif: 'image', heic: 'image',
     mp4: 'video', webm: 'video', mkv: 'video', mov: 'video', avi: 'video',
     mp3: 'audio', wav: 'audio', aiff: 'audio', opus: 'audio',
-    html: 'document', txt: 'document',
+    html: 'document', txt: 'document', md: 'document', pdf: 'document',
   },
   // The donut's ring membership, mirroring
   // ConverterRegistry.supported_output_rings: every format in the ring its
@@ -110,7 +110,7 @@ const mockSupportedFormats = {
     image: ['avif', 'gif', 'heic', 'ico', 'jpg', 'png', 'webp'],
     video: ['avi', 'gif', 'mkv', 'mov', 'mp4', 'webm'],
     audio: ['aiff', 'mp3', 'opus', 'wav'],
-    document: ['html', 'txt'],
+    document: ['html', 'md', 'pdf', 'txt'],
   },
   // Which codecs each output can carry, mirroring
   // ConverterRegistry.supported_output_codecs. Only the containers that can
@@ -167,7 +167,7 @@ mockSupportedFormats.input.forEach((input) => {
   // an image to HTML would be a "<img src>" page, not a conversion.
   const kinds = mockSupportedFormats.kinds;
   const isPdf = input === 'pdf';
-  const documentTargets = isPdf ? ['txt'] : ['html', 'txt'];
+  const documentTargets = isPdf ? ['md', 'txt'] : ['html', 'pdf', 'txt'];
   mockSupportedFormats.targets[input] = mockSupportedFormats.output.filter((out) => {
     if (out === key) return false;
     const kind = kinds[out];

@@ -35,7 +35,11 @@ from flux.services.documents import (
     PDF_INPUT_FORMATS,
     TEXT_OUTPUT_FORMATS,
 )
-from flux.services.documents_converter import MarkdownConverter, PlainTextConverter
+from flux.services.documents_converter import (
+    MarkdownConverter,
+    PdfConverter,
+    PlainTextConverter,
+)
 from flux.services.ffmpeg import (
     AUDIO_OUTPUT_FORMATS,
     VIDEO_INPUT_FORMATS,
@@ -74,28 +78,28 @@ def _available_audio_outputs() -> list[str]:
     ]
 
 
-# The document targets, in the order the dev mock lists them. Two converters
-# write them: Markdown writes html, plain text writes txt.
-DOCUMENT_OUTPUT_FORMATS = ("html", "txt")
+# The document targets, in the order the dev mock lists them. Three converters
+# write them: Markdown writes html and (by printing) pdf, plain text writes txt,
+# and the PDF converter writes md.
+DOCUMENT_OUTPUT_FORMATS = ("html", "txt", "md", "pdf")
 
 
 def _available_document_outputs() -> list[str]:
     """The document targets this build can write, in matrix order.
 
-    Each converter is gated on its own library, so this is the union of what
-    both actually offer - a build with the PDF reader but no Markdown renderer
-    still converts PDFs to text.
+    Each converter is gated on its own library - and `pdf` also on a print
+    engine - so this is the union of what they actually offer.
     """
-    offered = set(MarkdownConverter().supported_output_formats) | set(
-        PlainTextConverter().supported_output_formats
-    )
+    offered: set[str] = set()
+    for converter in (MarkdownConverter(), PlainTextConverter(), PdfConverter()):
+        offered |= set(converter.supported_output_formats)
     return [fmt for fmt in DOCUMENT_OUTPUT_FORMATS if fmt in offered]
 
 
 def _available_document_inputs() -> list[str]:
     """The document rows this build can convert, in the mock's order."""
     offered: list[str] = []
-    for converter in (MarkdownConverter(), PlainTextConverter()):
+    for converter in (MarkdownConverter(), PlainTextConverter(), PdfConverter()):
         for fmt in converter.supported_input_formats:
             if fmt not in offered:
                 offered.append(fmt)
@@ -321,25 +325,26 @@ def test_picker_offers_every_supported_input_format() -> None:
         assert f"*.{fmt}" in patterns, f"pickFiles filter is missing *.{fmt}"
 
 
-def test_a_pdf_row_offers_text_and_stills_but_never_html() -> None:
-    """The derived matrix for the PDF row, which two converters feed.
+def test_a_pdf_row_offers_markdown_text_and_stills_but_never_html() -> None:
+    """The derived matrix for the PDF row, which three converters feed.
 
-    Plain text comes from the PDF's text layer and the still targets come from
-    the image converter rasterising page one. HTML is absent by construction:
-    it is written from Markdown, and a PDF is not Markdown.
+    Markdown comes from the structure inference, plain text from the text layer,
+    and the still targets from the image converter rasterising page one. HTML is
+    absent by construction: it is written from Markdown, and a PDF is not
+    Markdown.
     """
     targets = FluxAPI().getSupportedFormats()["targets"]
     pdf_targets = set(targets["pdf"])
 
-    assert "txt" in pdf_targets
+    assert {"md", "txt"} <= pdf_targets
     assert "html" not in pdf_targets
     # Every image target, because the page becomes an ordinary still.
     assert set(OUTPUT_FORMATS) <= pdf_targets
     # No video or audio target: a PDF is not a clip.
     assert not pdf_targets & set(_available_video_outputs())
     assert not pdf_targets & set(_available_audio_outputs())
-    # The Markdown row keeps both document targets and gains nothing.
-    assert set(targets["md"]) == {"html", "txt"}
+    # The Markdown row offers every document target, and never md itself.
+    assert set(targets["md"]) == {"html", "pdf", "txt"}
 
 
 def test_image_inputs_are_previewable_and_video_inputs_get_a_frame() -> None:

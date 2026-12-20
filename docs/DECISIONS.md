@@ -557,4 +557,43 @@
   path and out of a build that lacks them: with neither installed the family
   declares nothing at all, and with only one, only that half appears.
 
+## 2026-12-15 — `md → PDF` is WebView2's printer; `pdf → md` is font-level inference
+
+- **Decision:** Markdown → PDF prints the *same* standalone HTML the HTML target
+  writes, through WebView2's `PrintToPdfAsync` on a hidden second window, with
+  the fidelity requirements expressed in the stylesheet's `@media print` block.
+  PDF → Markdown reads `pypdfium2` page objects and infers structure from font
+  size (headings), font name and weight (bold/italic, monospace → code), line
+  position (paragraphs) and leading markers (lists).
+- **Alternatives:** a Python typesetter (`reportlab` +5.2 MB, or `fpdf2` +
+  `fonttools` ~15 MB) where every layout rule is hand-built; `WeasyPrint`, which
+  needs native Pango/Cairo and was excluded in Phase 1.3 for the same reason;
+  `PyMuPDF`, for text extraction, rejected on size and AGPL; deriving structure
+  from glyph *boxes* rather than the font object.
+- **Why the printer seam:** the fidelity problem lives entirely in the HTML, and
+  that is CI-testable - "if the HTML is right, the renderer is right", because
+  the printer never sees Markdown. Only the print call needs a GUI, so it is one
+  injected callable (`MarkdownConverter(printer=...)`), the real one is verified
+  by hand, and the suite pins the HTML handed over, the print stylesheet's
+  rules, failure cleanup and the capability gate. A typesetter would have been
+  fully testable and still worse: it hand-builds every layout rule for a result
+  no better than the engine the app already ships.
+- **Why font names, not glyph boxes:** measured - a line of "acemn" has a
+  shorter bounding box than one with descenders, so a 10 pt bullet measured
+  smaller than 10 pt prose and the size ratio stopped meaning "heading". The
+  PDF's own font object (`FPDFTextObj_GetFontSize`, and the font's base/family
+  name and weight) is the fact the typesetter actually used, and it is what
+  makes bold/italic recovery possible at all.
+- **Consequence:** `MarkdownConverter` now writes `html` **and** `pdf` (the
+  print of that same HTML), and `PdfConverter` writes `md` - a third writer in
+  the family, still one per output format. A `.pdf` row therefore offers `md`,
+  `txt` and every image target, and a `.md` row offers `html`, `pdf` and `txt`;
+  neither offers HTML from a PDF nor Markdown back to itself. The limits are
+  stated in the PRD rather than discovered: no `h4`–`h6`, no tables, links or
+  images in the recovery, one page size, no syntax highlighting, and a code
+  block's leading indentation may flatten because PDFium's extraction does not
+  preserve leading spaces. **The real print needs one manual desktop run** -
+  it is an unchecked acceptance criterion, not a claim.
+
+
 

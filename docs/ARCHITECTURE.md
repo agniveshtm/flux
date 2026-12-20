@@ -319,11 +319,12 @@ PDF → Markdown are 3.2:
 ```
 .md/.markdown ── mistune ──► HTML (escaped, CSS inlined)        ── shipped
                         └──► AST walk ──► TXT                    ── shipped
-                        └──► HTML ──► WebView2 PrintToPdfAsync ──► PDF   (3.2)
+                        └──► HTML ──► WebView2 PrintToPdfAsync ──► PDF
+                                      (hidden 2nd window)        ── shipped, desktop-only
 
 .pdf ── pypdfium2 textpage ──► TXT                              ── shipped
      ── pypdfium2 page.render(scale=2) ──► PIL ──► image pipeline ── shipped
-     ── (3.2) structure inference ──► MD
+     ── pypdfium2 text objects ──► font size / font name ──► MD  ── shipped
 ```
 
 The families share nothing but the batch loop in `convert_files()`: markdown is
@@ -355,9 +356,20 @@ Rules this pipeline has to keep:
   file back onto its row (`output_paths` is shorter whenever a file fails). So
   PDF → image converts the **first page**; one-image-per-page needs a contract
   change and is deferred (DECISIONS 2026-12-12).
-- **Text output invents nothing.** `pdf → txt` returns the PDF's own text layer
-  in page order; headings and paragraphs are *not* reconstructed. That is 3.2's
-  job, and mixing the two would fill a "plain text" file with guessed structure.
+- **Text output invents nothing; Markdown output is inference.** `pdf → txt`
+  returns the PDF's own text layer in page order and nothing else. `pdf → md`
+  reconstructs what the page says — headings from font size, bold/italic from
+  the font's name and weight, code from a monospace family, lists from their
+  markers, paragraphs from the gap between lines — and stops there: `h4`–`h6`,
+  tables, links and images are documented as not recovered rather than guessed.
+- **Printing is the one path CI cannot run.** WebView2 needs a live GUI, so the
+  printer is injected (`MarkdownConverter(printer=...)`) and the real print is
+  verified by hand on a desktop. What the suite pins is everything around it:
+  the HTML handed over, the print stylesheet's rules, failure handling, and the
+  capability gate.
+- **`md` is written by one converter and offered to none.** `PdfConverter`
+  writes Markdown; a `.md` row never lists it back (a file is never a target of
+  itself), and `MarkdownConverter` writes `pdf` as the print of its own HTML.
 - **Raw HTML is escaped.** `mistune` passes `<script>` through by default, and
   the app rendering a converted document in its own webview would be script
   execution with `FluxAPI` bound. Converted documents are files on disk, never
@@ -447,8 +459,9 @@ flux/
 │   │   ├── image_converter.py  # PillowImageConverter (+ video→stills/GIF)
 │   │   ├── video_converter.py  # FFmpegVideoConverter (MP4/WebM/MKV/MOV/AVI)
 │   │   ├── audio_converter.py  # FFmpegAudioConverter (MP3/WAV/AIFF/Opus from clips)
-│   │   ├── documents.py        # Markdown gate (find_spec) + renderers
-│   │   ├── documents_converter.py  # DocumentConverter (md -> html/txt; pdf in 3.1)
+│   │   ├── documents.py        # GFM rendering, PDF text, PDF -> Markdown inference
+│   │   ├── documents_converter.py  # MarkdownConverter (md -> html/pdf), PlainTextConverter, PdfConverter (pdf -> md)
+│   │   ├── pdf_print.py        # HTML -> PDF through WebView2's PrintToPdfAsync
 │   │   └── updater.py         # GitHub release check + installer download
 │   ├── assets/                 # favicons, logos
 │       └── frontend/               # Vue 3 + Tailwind (vendored)

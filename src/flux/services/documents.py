@@ -13,7 +13,9 @@ document is actually converted), and the gate needs no import to answer.
 from __future__ import annotations
 
 import html
+import re
 import unicodedata
+from dataclasses import dataclass
 from importlib.util import find_spec
 
 # .md is the everyday extension; .markdown is the unabbreviated one some editors
@@ -28,6 +30,9 @@ PDF_INPUT_FORMATS = ("pdf",)
 # converter; `txt` can only have one writer (see the ADR of 2026-12-12).
 MARKDOWN_OUTPUT_FORMATS = ("html",)
 TEXT_OUTPUT_FORMATS = ("txt",)
+# Markdown as an *output* only: reconstructed from a PDF. A `.md` row never
+# offers it back, because a file is never a target of itself.
+MARKDOWN_FROM_PDF_OUTPUT_FORMATS = ("md",)
 
 # Tables, strikethrough, task lists and footnotes are the parts of GitHub
 # Flavored Markdown a README or a notes file actually uses, and mistune ships
@@ -104,7 +109,7 @@ def _strip_control(text: str) -> str:
     )
 
 
-def render_html(source: str, title: str) -> str:
+def render_html(source: str, title: str, base_dir: Path | None = None) -> str:
     """Render Markdown to one standalone HTML document.
 
     Raw HTML in the source is **escaped, not passed through**. mistune leaves
@@ -114,6 +119,11 @@ def render_html(source: str, title: str) -> str:
     carry script, and the app must never load one into its own page. Escaping
     costs nothing a Markdown author wants - GFM syntax all comes from the
     plugins, not from inline tags.
+
+    `base_dir` is the directory of the source document. Relative image paths
+    resolve against it (a `<base>` tag) rather than against wherever the output
+    happens to land - that is what a user with an `images/` folder beside their
+    README expects, and the print view needs the same anchor.
 
     The CSS is inlined because the output is a file the user opens somewhere
     else; a `<link>` would be a network request, and Flux promises none. For the
@@ -126,7 +136,11 @@ def render_html(source: str, title: str) -> str:
         renderer=_html_renderer(), plugins=list(MARKDOWN_PLUGINS)
     )
     body = renderer(source)
-    return _HTML_DOCUMENT.format(title=html.escape(title), body=body)
+    base = ""
+    if base_dir is not None:
+        href = html.escape(base_dir.resolve().as_uri().rstrip("/") + "/", quote=True)
+        base = f'<base href="{href}">\n'
+    return _HTML_DOCUMENT.format(title=html.escape(title), base=base, body=body)
 
 
 # Schemes that make an image a network fetch when the exported file is opened.
@@ -284,7 +298,7 @@ _HTML_DOCUMENT = """<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{title}</title>
+{base}<title>{title}</title>
 <style>
   :root {{ color-scheme: light dark; }}
   body {{
@@ -324,6 +338,27 @@ _HTML_DOCUMENT = """<!DOCTYPE html>
     blockquote {{ border-left-color: #3a3a42; color: #a9a9b4; }}
     th, td {{ border-color: #3a3a42; }}
   }}
+  /* Printing is its own layout, and this block is the fidelity contract:
+     A4 with sane margins, colours kept, nothing clipped, and no heading
+     stranded at the bottom of a page. Declared after the dark-mode block so
+     a dark OS theme does not produce a dark PDF - the two rules have the same
+     specificity and this one wins by order. */
+  @media print {{
+    @page {{ size: A4; margin: 18mm; }}
+    body {{ padding: 0; color: #111114; background: #ffffff; }}
+    main {{ max-width: none; }}
+    * {{ -webkit-print-color-adjust: exact; print-color-adjust: exact; }}
+    a {{ color: #111114; text-decoration: underline; }}
+    h1, h2, h3, h4, h5, h6 {{ break-after: avoid; page-break-after: avoid; }}
+    /* A code block wraps instead of clipping: a 200-character line is normal
+       in configs and URLs, and a clipped document is a failed conversion. */
+    pre {{ white-space: pre-wrap; overflow-wrap: anywhere; overflow: visible; }}
+    /* Cells break rather than widening the table past the page. */
+    table {{ table-layout: auto; width: 100%; }}
+    th, td {{ overflow-wrap: anywhere; word-break: break-word; }}
+    tr, img, pre, blockquote, li {{ break-inside: avoid; page-break-inside: avoid; }}
+    img {{ max-width: 100%; height: auto; }}
+  }}
 </style>
 </head>
 <body>
@@ -333,3 +368,283 @@ _HTML_DOCUMENT = """<!DOCTYPE html>
 </body>
 </html>
 """
+
+
+# --- PDF -> Markdown --------------------------------------------------------
+#
+# A PDF records glyphs at coordinates, not paragraphs, so nothing can be
+# extracted *as* Markdown: structure has to be inferred from what the page
+# actually says - font size for headings, font name for bold/italic and for
+# monospace, line position for paragraphs, leading markers for lists. Every
+# limit of that inference is documented in the PRD; what it recovers is pinned
+# by the tests, against PDFs built to be deliberately plain.
+
+# Font families whose presence means "this run is code".
+_MONO_FAMILIES = ("courier", "mono", "consolas", "menlo", "monaco", "fixed", "cascadia")
+
+# Bullets and numbered items, as they appear at the start of a drawn line.
+_BULLET = re.compile(r"^\s*(?:[•·◦▪‣*-]|\(?\d{1,3}[.)])\s+")
+
+# Hyphen characters a typesetter breaks a word on. Deliberately not the em or
+# en dash: those are punctuation and keep their space.
+_HYPHENS = ("-", "‐", "‑")
+
+# Height relative to the body text -> heading level. A title at twice the body
+# size is `#`, a section at 1.4x is `##`, a sub-heading at 1.15x is `###`.
+# h4-h6 are indistinguishable from body by size alone and are not recovered.
+_HEADING_RATIOS = ((1.8, 1), (1.35, 2), (1.12, 3))
+
+
+@dataclass(frozen=True)
+class _Run:
+    """One drawn text object, with the style its font gives it."""
+
+    text: str
+    size: float
+    bold: bool
+    italic: bool
+    mono: bool
+    left: float
+    top: float
+
+
+def pdf_to_markdown(source: Path) -> str:
+    """Reconstruct Markdown from a PDF's text layer.
+
+    Returns an empty string for a document with no text layer at all (a scan),
+    so the caller reports "no text found" rather than writing a blank file.
+    """
+    import pypdfium2 as pdfium
+
+    document = pdfium.PdfDocument(str(source))
+    try:
+        pages = []
+        for index in range(len(document)):
+            page_markdown = _page_to_markdown(document[index])
+            if page_markdown:
+                pages.append(page_markdown)
+    finally:
+        document.close()
+    return "\n\n".join(pages)
+
+
+def _page_to_markdown(page: object) -> str:
+    runs = _page_runs(page)
+    if not runs:
+        return ""
+
+    body = _body_size(runs)
+    blocks: list[tuple[str, str]] = []
+    paragraph: list[str] = []
+    code: list[str] = []
+    previous_bottom: float | None = None
+
+    def flush_paragraph() -> None:
+        if paragraph:
+            blocks.append(("paragraph", " ".join(paragraph)))
+            paragraph.clear()
+
+    def flush_code() -> None:
+        if code:
+            blocks.append(("code", "\n".join(code)))
+            code.clear()
+
+    for text, size, mono_line, top, bottom in _lines(runs, body):
+        level = _heading_level(size, body)
+        if mono_line and not level:
+            flush_paragraph()
+            code.append(text)
+            previous_bottom = bottom
+            continue
+        flush_code()
+        if level:
+            flush_paragraph()
+            blocks.append(("heading", f"{'#' * level} {text}"))
+            previous_bottom = bottom
+            continue
+        marker = _list_marker(text)
+        if marker:
+            flush_paragraph()
+            blocks.append(("item", marker))
+            previous_bottom = bottom
+            continue
+        if (
+            paragraph
+            and previous_bottom is not None
+            and previous_bottom - top > body * 0.8
+        ):
+            flush_paragraph()
+        _append_wrapped(paragraph, text)
+        previous_bottom = bottom
+
+    flush_paragraph()
+    flush_code()
+    return _join_blocks(blocks)
+
+
+def _page_runs(page: object) -> list[_Run]:
+    """Every text object on the page, with the style its font gives it."""
+    from pypdfium2 import raw
+
+    textpage = page.get_textpage()  # type: ignore[attr-defined]
+    runs: list[_Run] = []
+    for obj in page.get_objects(  # type: ignore[attr-defined]
+        filter=[raw.FPDF_PAGEOBJ_TEXT], textpage=textpage
+    ):
+        try:
+            raw = _strip_control(obj.extract())
+            size = float(obj.get_font_size())
+            font = obj.get_font()
+            try:
+                names = " ".join(
+                    filter(None, (font.get_base_name(), font.get_family_name()))
+                ).lower()
+                weight = font.get_weight() or 0
+            finally:
+                font.close()
+            left, bottom, right, top = obj.get_bounds()
+        except Exception:  # noqa: BLE001 - one bad object must not fail the page
+            continue
+        mono = any(family in names for family in _MONO_FAMILIES)
+        # Code keeps its leading whitespace - indentation is the only structure
+        # an indented block has in plain text - while prose collapses runs of
+        # spaces the typesetter left behind.
+        text = raw.rstrip() if mono else " ".join(raw.split())
+        if not text.strip() or size <= 0:
+            continue
+        runs.append(
+            _Run(
+                text=text,
+                size=size,
+                bold=weight >= 600 or "bold" in names,
+                italic="italic" in names or "oblique" in names,
+                mono=mono,
+                left=left,
+                top=top,
+            )
+        )
+    return runs
+
+
+def _style_key(run: _Run) -> tuple[bool, bool, bool]:
+    return (run.bold, run.italic, run.mono)
+
+
+def _styled(text: str, key: tuple[bool, bool, bool]) -> str:
+    bold, italic, mono = key
+    if mono:
+        return f"`{text}`"
+    if bold and italic:
+        return f"***{text}***"
+    if bold:
+        return f"**{text}**"
+    if italic:
+        return f"*{text}*"
+    return text
+
+
+def _merge_line(runs: list[_Run]) -> tuple[str, float, bool, float, float]:
+    """One drawn line as Markdown text, its largest size, and its geometry.
+
+    Adjacent runs that share a style are joined into one span, so a bold phrase
+    split into three text objects by the typesetter does not come back as
+    `**a** **b** **c**`.
+    """
+    ordered = sorted(runs, key=lambda run: run.left)
+    spans: list[tuple[str, tuple[bool, bool, bool]]] = []
+    for run in ordered:
+        key = _style_key(run)
+        if spans and spans[-1][1] == key:
+            spans[-1] = (spans[-1][0] + " " + run.text, key)
+        else:
+            spans.append((run.text, key))
+    mono_line = all(run.mono for run in ordered)
+    text = (
+        " ".join(run.text for run in ordered)
+        if mono_line
+        else " ".join(_styled(part, key) for part, key in spans)
+    )
+    return (
+        text,
+        max(run.size for run in ordered),
+        mono_line,
+        max(run.top for run in ordered),
+        min(run.top - run.size for run in ordered),
+    )
+
+
+def _body_size(runs: list[_Run]) -> float:
+    """The page's dominant font size, weighted by how much text carries it."""
+    weights: dict[float, int] = {}
+    for run in runs:
+        key = round(run.size, 1)
+        weights[key] = weights.get(key, 0) + len(run.text)
+    if not weights:
+        return 1.0
+    return max(weights.items(), key=lambda item: item[1])[0] or 1.0
+
+
+def _lines(
+    runs: list[_Run], body: float
+) -> list[tuple[str, float, bool, float, float]]:
+    """Group runs into drawn lines, top to bottom."""
+    ordered = sorted(runs, key=lambda run: (-run.top, run.left))
+    lines: list[tuple[str, float, bool, float, float]] = []
+    current: list[_Run] = []
+
+    for run in ordered:
+        if current and abs(run.top - current[0].top) > body * 0.5:
+            lines.append(_merge_line(current))
+            current = []
+        current.append(run)
+    if current:
+        lines.append(_merge_line(current))
+    return lines
+
+
+def _heading_level(size: float, body: float) -> int:
+    if body <= 0:
+        return 0
+    ratio = size / body
+    for minimum, level in _HEADING_RATIOS:
+        if ratio >= minimum:
+            return level
+    return 0
+
+
+def _list_marker(text: str) -> str:
+    """The Markdown line for a list item, or "" when this is not one."""
+    match = _BULLET.match(text)
+    if not match:
+        return ""
+    body = text[match.end():].strip()
+    if not body:
+        return ""
+    lead = match.group(0).strip()
+    if lead[0].isdigit() or (lead[0] == "(" and lead[1:2].isdigit()):
+        return f"{lead} {body}"
+    return f"- {body}"
+
+
+def _append_wrapped(paragraph: list[str], text: str) -> None:
+    """Add a line to the paragraph, healing a hyphenated word split."""
+    if paragraph and paragraph[-1].endswith(_HYPHENS):
+        paragraph[-1] = paragraph[-1][:-1] + text
+        return
+    paragraph.append(text)
+
+
+def _join_blocks(blocks: list[tuple[str, str]]) -> str:
+    """Join blocks as Markdown: list items stay tight, code gets its fences."""
+    out = ""
+    previous_kind = ""
+    for kind, text in blocks:
+        rendered = f"```\n{text}\n```" if kind == "code" else text
+        if not out:
+            out = rendered
+        elif kind == "item" and previous_kind == "item":
+            out += "\n" + rendered
+        else:
+            out += "\n\n" + rendered
+        previous_kind = kind
+    return out

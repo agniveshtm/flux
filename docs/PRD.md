@@ -52,7 +52,7 @@ choices are argued in DECISIONS 2026-12-12.
 | --- | --- | --- |
 | 3.0 The family, with Markdown | `DocumentConverter`, `mistune`, capability gating, derived rings, packaging pin, md → HTML/TXT | **Done** — #48 |
 | 3.1 PDF in | PDF → TXT; PDF → first page as any image format; `pypdfium2` | **Done** — #49 |
-| 3.2 Rendering and structure | md → PDF through WebView2's print engine; PDF → MD with inferred structure | **Not started** — #50 |
+| 3.2 Rendering and structure | md → PDF through WebView2's print engine; PDF → MD with inferred structure | **Done** — #50 (print path needs a manual desktop check) |
 | 3.3 Widening (candidate) | DOCX/HTML/EPUB inputs, one-input-many-outputs for multi-page PDF | **Candidate** — #51 |
 
 ## Phase 1.1 — Format support
@@ -429,29 +429,59 @@ Deliberate limits:
 
 ### Phase 3.2 — Rendering and structure
 
-The two conversions that need real engineering rather than a library call.
+The two conversions that need real engineering rather than a library call, and
+the only ones whose contract is a *per-element* one: "renders faithfully" is not
+testable, so issue #50 fixed a subset of Markdown and every row of it is a test.
 
-- **Markdown → PDF costs no new dependency.** pywebview 6.2.1's EdgeChromium
-  backend exposes the WinForms `WebView2` control, so `self.webview.CoreWebView2`
-  is the real WebView2 object, and the bundled assembly contains the
-  `PrintToPdfAsync` symbol — checked by reading the assembly. Printing renders
-  with the same engine the app already ships: tables, code blocks and page
-  breaks follow the print stylesheet we write.
+| Conversion | How |
+| --- | --- |
+| Markdown → PDF | The same standalone HTML the HTML target writes — print stylesheet included — printed by WebView2's `PrintToPdfAsync` in a hidden window. **No new dependency.** |
+| PDF → Markdown | `pypdfium2` page objects: headings from font size, bold/italic from the font's own name/weight, code from a monospace family, lists from their markers, paragraphs from the gaps between lines |
+
+**Markdown → PDF costs no new dependency**, and the renderer is the engine the
+app already ships:
+
 - **It needs a hidden second window.** Navigating the app's own webview to a
   document would destroy the session. `create_window(hidden=True)` costs a
   second WebView2 process in memory, no bytes on disk.
-- **`PrintToPdfAsync` is asynchronous** (it returns a .NET `Task`), so the
-  conversion has to wait on it off the UI thread without deadlocking pythonnet.
-  That is the risk this subphase exists to absorb, and the reason it is spiked
-  before 3.1's formats are committed to.
+- **`PrintToPdfAsync` is asynchronous** (a .NET `Task`): the print is started on
+  the GUI thread and the wait happens on a worker, because blocking the GUI
+  thread deadlocks the loop the task needs.
 - **The CDP port is not the mechanism.** The `debug=True` remote-debugging port
   that `scripts/ui/check-*.js` drives is drivable by any local process; the
-  object-model call avoids it entirely.
-- **PDF → Markdown is inference, and is described as such.** Text order comes
-  from `pypdfium2`; headings, lists and emphasis have to be recovered from font
-  size, spacing and line geometry. It is a best-effort reconstruction of a
-  format that was never markup, so the UI and the docs must not promise a
-  faithful round-trip.
+  object-model call avoids it entirely and a packaged build opens no port.
+- **The print itself cannot run in CI.** WebView2 will not initialise a control
+  headlessly (measured), so the printer is a seam the converter accepts by
+  injection. What CI pins is everything around it: the HTML handed over carries
+  the print stylesheet and the document's base directory, a printer failure
+  reports and leaves no file, and `pdf` disappears from the target list when
+  printing is unavailable.
+
+**The print stylesheet is the fidelity contract.** `@media print` sets A4 with
+18 mm margins, `print-color-adjust: exact` so header shading and code
+backgrounds survive, `white-space: pre-wrap` + `overflow-wrap: anywhere` so a
+200-character line wraps instead of clipping, `break-inside: avoid` on rows,
+images and code, and `break-after: avoid` on every heading so none is stranded
+at the bottom of a page.
+
+**PDF → Markdown is inference, and says so.** What is recovered: `#`–`###` from
+font size, paragraphs from the vertical gap, ordered and unordered lists from
+their markers, **bold and italic from the font name and weight**, inline code
+and fenced code blocks from a monospace family, wrapped lines rejoined and
+hyphenated splits healed. What is **not**: `h4`–`h6` (indistinguishable from
+body text by size), tables, link URLs, images, footnotes, and multi-column
+reading order. Every one of those is documented rather than silently lost.
+
+Deliberate limits:
+
+- **One page size** (A4). No page setup, no headers/footers, no page numbers.
+- **No syntax highlighting** in code blocks — monospace and preserved
+  whitespace, not Pygments.
+- **No MathJax/KaTeX** — `$x$` stays literal, because the HTML target's plugin
+  set is the same and the two must agree.
+- **A code block's leading indentation may flatten** — PDFium's text extraction
+  does not preserve leading spaces reliably.
+- **No OCR**, no digital signatures, no PDF/A, no encryption on output.
 
 ### Phase 3.3 — Candidate, not committed
 
@@ -634,3 +664,24 @@ round-tripped a pipe table cleanly in the probe. Nothing here is scheduled.
       target and never HTML
 - [x] `uv run pytest tests/ -q` (275 passed), `node scripts/check-frontend.js`
       and all seven UI checks are green
+
+## Phase 3.2 acceptance criteria
+
+- [x] Every row of the element table has a corpus file and a passing assertion
+      (`tests/documents/corpus/*.md`, `tests/test_documents_fidelity.py`)
+- [x] Raw HTML is escaped and appears as text — never a live tag
+- [x] Task-list boxes are checkbox inputs, not the literal `[x]` text
+- [x] A missing image keeps its alt text; remote images are never embedded
+- [x] No clipping in the print stylesheet: code wraps, cells break, images scale
+- [x] A4 geometry, `print-color-adjust: exact`, headings never stranded, rows kept
+      whole
+- [x] Relative image paths resolve against the source `.md`'s directory (a
+      `<base>` anchor, in the HTML export and in the print view alike)
+- [x] PDF → Markdown recovers headings, paragraphs, lists, bold/italic and code
+      on the fixtures; every lossy case is documented
+- [x] `pdf` is not offered when printing is unavailable, and a failed print
+      reports and leaves no file behind
+- [x] `uv run pytest tests/ -q` (304 passed), `node scripts/check-frontend.js`
+      and all seven UI checks are green
+- [ ] **One manual desktop run** proves the real `PrintToPdfAsync` round-trip and
+      records the md → PDF → md result — no headless run can start WebView2
