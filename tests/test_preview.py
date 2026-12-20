@@ -223,3 +223,31 @@ def test_unknown_suffix_is_not_previewable(tmp_path: Path, api: FluxAPI) -> None
 
     assert "dataUrl" not in result
     assert result.get("code") == "VALIDATION_ERROR"
+
+def test_documents_and_audio_answer_with_an_icon_not_an_error(
+    tmp_path: Path, api: FluxAPI
+) -> None:
+    """A file with no thumbnail to draw gets an icon kind, not a failure.
+
+    The row used to render its "preview failed" badge for every dropped
+    Markdown file, PDF or audio file - a good file shown as broken. The bridge
+    now names the icon instead, and still refuses a type it does not know.
+    """
+    document = tmp_path / "notes.md"
+    document.write_text("# Title\n", encoding="utf-8")
+    pdf = tmp_path / "doc.pdf"
+    pdf.write_bytes(b"%PDF-1.4\n")
+    audio = tmp_path / "clip.mp3"
+    audio.write_bytes(b"ID3")
+
+    assert api.getFilePreview(str(document)) == {"icon": "document"}
+    assert api.getFilePreview(str(pdf)) == {"icon": "document"}
+    assert api.getFilePreview(str(audio)) == {"icon": "audio"}
+
+    # A type the bridge does not know is still refused - the allowlist is the
+    # boundary that stops the page reading arbitrary local files.
+    unknown = tmp_path / "secrets.txt"
+    unknown.write_text("nope", encoding="utf-8")
+    result = api.getFilePreview(str(unknown))
+    assert result.get("code") == "VALIDATION_ERROR"
+    assert "dataUrl" not in result and "icon" not in result

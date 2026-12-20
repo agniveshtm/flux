@@ -32,6 +32,10 @@ window.Flux.FileRow = {
     return {
       previewUrl: null,
       previewError: null,
+      // A file with no thumbnail to draw — Markdown, PDF, audio — answers with
+      // an icon kind rather than an error, and the row draws that instead of
+      // the failure badge.
+      previewIcon: null,
       // Full-resolution view, fetched only when the modal opens: the thumbnail
       // is downscaled in Python precisely so a batch of rows does not each pull
       // a whole image across the bridge at once.
@@ -77,6 +81,7 @@ window.Flux.FileRow = {
     cleanupPreview() {
       this.previewUrl = null;
       this.previewError = null;
+      this.previewIcon = null;
       this.fullUrl = null;
     },
     // Returns the data URL, or null. `applyFallback` decides what a failure
@@ -88,6 +93,12 @@ window.Flux.FileRow = {
         const result = await this.getFilePreview(path, maxEdge ? { maxEdge } : {});
         if (result && result.dataUrl) {
           return result.dataUrl;
+        }
+        // No thumbnail for this kind: draw the icon it names, and do not treat
+        // it as a failure (the file is fine, there is just nothing to show).
+        if (result && result.icon) {
+          this.previewIcon = result.icon;
+          return null;
         }
         if (applyFallback) {
           this.useFallbackOrError((result && result.message) || 'Preview not available');
@@ -108,6 +119,10 @@ window.Flux.FileRow = {
       }
     },
     async onPreviewClick() {
+      if (this.previewIcon) {
+        // Nothing to enlarge: this kind has no thumbnail.
+        return;
+      }
       if (this.file.path && this.getFilePreview && !this.fullscreenLoading) {
         this.fullscreenLoading = true;
         // The thumbnail is deliberately too small for the modal, so ask Python
@@ -183,12 +198,12 @@ window.Flux.FileRow = {
       </td>
       <td class="px-4 py-4 min-w-[300px]">
         <div class="flex items-center gap-3 min-w-0">
-          <div class="relative w-16 h-16 flex-shrink-0 rounded-lg overflow-hidden bg-surface-2"
+          <div class="relative w-16 h-16 flex-shrink-0 rounded-lg overflow-hidden bg-surface-2 flex items-center justify-center"
                @click="onPreviewClick"
-               :title="previewUrl ? 'Click to view fullscreen' : (previewError || 'Preview loading…')"
+               :title="previewUrl ? 'Click to view fullscreen' : (previewIcon ? 'No preview for this file type' : (previewError || 'Preview loading…'))"
                role="button"
                tabindex="0"
-               :aria-label="previewUrl ? 'View fullscreen preview' : 'Preview unavailable'"
+               :aria-label="previewUrl ? 'View fullscreen preview' : (previewIcon ? 'No preview for this file type' : 'Preview unavailable')"
                @keydown.enter="onPreviewClick">
             <img
               v-if="previewUrl"
@@ -196,10 +211,43 @@ window.Flux.FileRow = {
               :alt="file.name"
               class="w-full h-full object-cover"
             />
+            <!-- A Markdown file, a PDF and an audio file have nothing to draw:
+                 the bridge answers with an icon kind instead of an error, and
+                 the row shows that icon rather than the failure badge. -->
+            <svg
+              v-else-if="previewIcon === 'document'"
+              class="w-8 h-8 text-muted"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.5"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              viewBox="0 0 24 24"
+              aria-hidden="true"
+            >
+              <path d="M14 3H7a2 2 0 00-2 2v14a2 2 0 002 2h10a2 2 0 002-2V8z"/>
+              <path d="M14 3v5h5"/>
+              <path d="M9 13h6M9 17h6"/>
+            </svg>
+            <svg
+              v-else-if="previewIcon === 'audio'"
+              class="w-8 h-8 text-muted"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.5"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              viewBox="0 0 24 24"
+              aria-hidden="true"
+            >
+              <path d="M9 17V5l10-2v12"/>
+              <circle cx="7" cy="17" r="2"/>
+              <circle cx="17" cy="15" r="2"/>
+            </svg>
             <span v-else-if="previewError" class="preview-thumb-fallback" aria-hidden="true">!</span>
             <svg
               v-else
-              class="w-8 h-8 text-muted mx-auto my-auto"
+              class="w-8 h-8 text-muted"
               fill="currentColor"
               viewBox="0 0 24 24"
               aria-hidden="true"

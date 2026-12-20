@@ -36,6 +36,7 @@ from flux.services import (
     Updater,
 )
 from flux.services.ffmpeg import NO_WINDOW_FLAGS, VIDEO_INPUT_FORMATS, locate_ffmpeg
+from flux.services.documents import MARKDOWN_INPUT_FORMATS, PDF_INPUT_FORMATS
 
 
 @dataclass
@@ -598,6 +599,19 @@ class FluxAPI:
     # run ffmpeg against a container Flux would actually accept.
     _PREVIEW_VIDEO_SUFFIXES = frozenset(f".{fmt}" for fmt in VIDEO_INPUT_FORMATS)
 
+    # Inputs that have no thumbnail to draw — a Markdown file and a PDF are
+    # text, an audio file is sound — map to an icon kind instead. Without this
+    # the row fell through to the "preview failed" badge, which reads like an
+    # error on a perfectly good file. The map is only about what the UI draws:
+    # it grants no access, and every suffix here is one the converters accept.
+    _PREVIEW_ICON_KINDS = {
+        **{f".{fmt}": "document" for fmt in (*MARKDOWN_INPUT_FORMATS, *PDF_INPUT_FORMATS)},
+        ".mp3": "audio",
+        ".wav": "audio",
+        ".aiff": "audio",
+        ".opus": "audio",
+    }
+
     # A corrupt or very large video must not wedge a row's preview request:
     # ffmpeg gets one fast seek plus a fallback to the first frame inside this
     # budget.
@@ -722,6 +736,14 @@ class FluxAPI:
             return self._error("VALIDATION_ERROR", "File does not exist.", {"path": path})
 
         mime_type = self._mime_type_for(file_path.suffix)
+
+        # Inputs with no thumbnail of their own answer with the icon the row
+        # should draw instead of an error: a Markdown file, a PDF and an audio
+        # file are good files with nothing to show, and the row used to render
+        # the failure badge for them.
+        icon_kind = self._PREVIEW_ICON_KINDS.get(file_path.suffix.lower())
+        if icon_kind is not None:
+            return {"icon": icon_kind}
 
         # Only known image and video types: the page must not be able to read
         # arbitrary local files (configs, documents, ...) through the preview
