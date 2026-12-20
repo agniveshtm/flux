@@ -405,6 +405,7 @@ class _Run:
     italic: bool
     mono: bool
     left: float
+    right: float
     top: float
 
 
@@ -459,7 +460,10 @@ def _page_to_markdown(page: object) -> str:
         flush_code()
         if level:
             flush_paragraph()
-            blocks.append(("heading", f"{'#' * level} {text}"))
+            # A heading is bold by size; wrapping it in ** ** as well would be
+            # markup the reader never wrote.
+            plain = text.replace("**", "").replace("`", "")
+            blocks.append(("heading", f"{'#' * level} {plain}"))
             previous_bottom = bottom
             continue
         marker = _list_marker(text)
@@ -508,9 +512,27 @@ def _page_runs(page: object) -> list[_Run]:
         mono = any(family in names for family in _MONO_FAMILIES)
         # Code keeps its leading whitespace - indentation is the only structure
         # an indented block has in plain text - while prose collapses runs of
-        # spaces the typesetter left behind.
-        text = raw.rstrip() if mono else " ".join(raw.split())
-        if not text.strip() or size <= 0:
+        # spaces the typesetter left behind. The spaces at the *edges* of a run
+        # are kept as a marker: Chromium leaves the word space as a trailing
+        # space on the last glyph's object ("y " then "R"), and collapsing the
+        # run with split() drops it, gluing "Quarterly Report" together - the
+        # glyph boxes are set too tight for a gap to show it.
+        if mono:
+            text = raw.rstrip()
+        else:
+            collapsed = " ".join(raw.split())
+            leading = " " if raw[:1].isspace() else ""
+            trailing = " " if raw[-1:].isspace() and collapsed else ""
+            text = f"{leading}{collapsed}{trailing}"
+        # Chromium writes the space between two words as its own text object,
+        # so a whitespace-only run is a real space and not noise: dropping it
+        # glued the words together ("QuarterlyReport") and no amount of gap
+        # arithmetic could recover it - the glyphs are set kernel-tight around it.
+        if not text.strip():
+            if raw.strip() or not raw:
+                continue
+            text = " "
+        if size <= 0:
             continue
         runs.append(
             _Run(
@@ -520,6 +542,7 @@ def _page_runs(page: object) -> list[_Run]:
                 italic="italic" in names or "oblique" in names,
                 mono=mono,
                 left=left,
+                right=right,
                 top=top,
             )
         )
@@ -532,14 +555,21 @@ def _style_key(run: _Run) -> tuple[bool, bool, bool]:
 
 def _styled(text: str, key: tuple[bool, bool, bool]) -> str:
     bold, italic, mono = key
+    # A space at the edge of a span belongs outside the markers: "**bold **" is
+    # not the emphasis the author wrote, "**bold** " is.
+    lead = " " if text.startswith(" ") else ""
+    trail = " " if text.endswith(" ") and text.strip() else ""
+    core = text.strip()
+    if not core:
+        return text
     if mono:
-        return f"`{text}`"
+        return f"{lead}`{core}`{trail}"
     if bold and italic:
-        return f"***{text}***"
+        return f"{lead}***{core}***{trail}"
     if bold:
-        return f"**{text}**"
+        return f"{lead}**{core}**{trail}"
     if italic:
-        return f"*{text}*"
+        return f"{lead}*{core}*{trail}"
     return text
 
 
@@ -551,19 +581,29 @@ def _merge_line(runs: list[_Run]) -> tuple[str, float, bool, float, float]:
     `**a** **b** **c**`.
     """
     ordered = sorted(runs, key=lambda run: run.left)
-    spans: list[tuple[str, tuple[bool, bool, bool]]] = []
+    # Chromium writes one text object per glyph, so the runs of a word arrive as
+    # separate runs at successive x positions. A run is glued to the previous
+    # one unless the gap between them is wide enough to be a space - the
+    # typesetter already laid the line out, and the geometry is what says where
+    # its spaces were. Joining with " " spelled every word out letter by letter.
+    spans: list[list] = []  # [text, style key, previous right edge, size]
     for run in ordered:
         key = _style_key(run)
         if spans and spans[-1][1] == key:
-            spans[-1] = (spans[-1][0] + " " + run.text, key)
+            span = spans[-1]
+            if run.left - span[2] > run.size * 0.25 and not span[0].endswith(" "):
+                span[0] += " "
+            span[0] += run.text
+            span[2] = run.right
         else:
-            spans.append((run.text, key))
+            spans.append([run.text, key, run.right, run.size])
     mono_line = all(run.mono for run in ordered)
     text = (
         " ".join(run.text for run in ordered)
         if mono_line
-        else " ".join(_styled(part, key) for part, key in spans)
+        else " ".join(_styled(part, key) for part, key, _right, _size in spans)
     )
+    text = " ".join(text.split())
     return (
         text,
         max(run.size for run in ordered),

@@ -149,3 +149,31 @@ def test_h4_to_h6_are_not_recovered(tmp_path: Path) -> None:
     )
     assert "### Slightly larger" not in markdown
     assert "Slightly larger" in markdown
+
+
+def test_glyph_level_runs_join_into_words(tmp_path: Path) -> None:
+    """Chromium writes one text object per glyph; words must still join.
+
+    The positions below are the ones measured from a real print of
+    "# Quarterly Report": runs of one or two glyphs, the word space carried as
+    a *trailing* space on the last glyph of the word ("y " then "R"), and the
+    glyph boxes so tight that no gap shows where the space was. Joining runs
+    with a space spelled every word out letter by letter; collapsing each run
+    with split() glued the words together.
+    """
+    measured = [
+        ("Q", 30.4, 75.0), ("u", 30.4, 91.7), ("a", 30.4, 104.1),
+        ("r", 30.4, 116.4), ("t", 30.4, 124.6), ("e", 30.4, 133.2),
+        ("rl", 30.4, 145.4), ("y ", 30.4, 158.7),
+        ("R", 30.4, 170.2), ("e", 30.4, 190.4), ("po", 30.4, 202.6),
+        ("r", 30.4, 229.0), ("t", 30.4, 237.2),
+    ]
+    runs = [("Body text for size.", 16.0, 74.9, 700)]
+    for glyph, size, left in measured:
+        runs.append((glyph, int(size), left, 760))
+
+    markdown = pdf_to_markdown(write_pdf(tmp_path / "glyphs.pdf", runs))
+
+    assert "# Quarterly Report" in markdown, markdown
+    assert "QuarterlyReport" not in markdown
+    assert "Q u a r t e r" not in markdown
