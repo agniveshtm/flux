@@ -177,3 +177,50 @@ def test_glyph_level_runs_join_into_words(tmp_path: Path) -> None:
     assert "# Quarterly Report" in markdown, markdown
     assert "QuarterlyReport" not in markdown
     assert "Q u a r t e r" not in markdown
+
+
+def test_a_bullet_with_no_marker_is_read_from_the_hanging_indent(
+    tmp_path: Path,
+) -> None:
+    """Chromium draws the bullet through CSS ::marker, not the text layer.
+
+    The marker never reaches the PDF's text, so the only signal left is the
+    hanging indent: body text sits at the page margin, a list item starts about
+    one em further in.
+    """
+    runs = [
+        ("Body text at the margin.", 10, 72, 760),
+        ("first item", 10, 100, 730),
+        ("second item", 10, 100, 716),
+        ("Another body paragraph line here.", 10, 72, 680),
+    ]
+    markdown = pdf_to_markdown(write_pdf(tmp_path / "indent.pdf", runs))
+
+    assert "- first item" in markdown
+    assert "- second item" in markdown
+    assert "- Body text" not in markdown
+
+
+def test_a_monospace_line_is_detected_by_uniform_advances() -> None:
+    """The embedded code font is anonymous, so the metrics have to say it.
+
+    Chromium embeds the code font with an empty base and family name (and
+    FPDFFont_GetFlags fails on it), so no font name can match. The heuristic is
+    tested on runs directly: a monospace line advances the same distance per
+    glyph, a proportional one does not.
+    """
+    from flux.services.documents import _Run, _looks_monospace
+
+    def run(text: str, left: float) -> _Run:
+        return _Run(
+            text=text, size=14.4, bold=False, italic=False, mono=False,
+            left=left, right=left + 5.0, top=700.0,
+        )
+
+    mono = [run(ch, 72 + i * 6.0) for i, ch in enumerate("def f():")]
+    prose = [run(ch, x) for ch, x in zip("ilWm", (72.0, 76.0, 82.0, 99.0))]
+
+    assert _looks_monospace(mono) is True
+    assert _looks_monospace(prose) is False
+    # Too few runs to judge.
+    assert _looks_monospace(mono[:3]) is False

@@ -439,6 +439,13 @@ def _page_to_markdown(page: object) -> str:
     paragraph: list[str] = []
     code: list[str] = []
     previous_bottom: float | None = None
+    # The body margin is the most common left edge on the page: a line that
+    # starts further in than that is indented, and on a Chromium print an
+    # indented line whose marker is absent from the text layer is a list item.
+    lefts: dict[float, int] = {}
+    for _text, _size, _mono, _top, _bottom, left in _lines(runs, body):
+        lefts[round(left / 8.0)] = lefts.get(round(left / 8.0), 0) + 1
+    margin = min(lefts, key=lambda bucket: (-lefts[bucket], bucket)) * 8.0 if lefts else 0.0
 
     def flush_paragraph() -> None:
         if paragraph:
@@ -450,7 +457,11 @@ def _page_to_markdown(page: object) -> str:
             blocks.append(("code", "\n".join(code)))
             code.clear()
 
-    for text, size, mono_line, top, bottom in _lines(runs, body):
+    for text, size, mono_line, top, bottom, left in _lines(runs, body):
+        if not text.strip():
+            # A zero-width run between two code lines (Chromium emits one) would
+            # otherwise end the fenced block after a single line.
+            continue
         level = _heading_level(size, body)
         if mono_line and not level:
             flush_paragraph()
@@ -467,6 +478,14 @@ def _page_to_markdown(page: object) -> str:
             previous_bottom = bottom
             continue
         marker = _list_marker(text)
+        if not marker and not mono_line and size > 0:
+            # No marker in the text layer (Chromium draws `•` through CSS
+            # ::marker), so the hanging indent is what says "list item". One em
+            # of indent is the threshold; deeper indents nest.
+            indent = left - margin
+            if indent >= size * 1.2:
+                depth = max(1, int(round(indent / (size * 1.75))))
+                marker = "\t" * (depth - 1) + f"- {text}"
         if marker:
             flush_paragraph()
             blocks.append(("item", marker))
@@ -573,7 +592,37 @@ def _styled(text: str, key: tuple[bool, bool, bool]) -> str:
     return text
 
 
-def _merge_line(runs: list[_Run]) -> tuple[str, float, bool, float, float]:
+def _looks_monospace(ordered: list[_Run]) -> bool:
+    """Whether a line was set in a monospace face - by its glyph advances.
+
+    Chromium embeds the code font with an *empty* base and family name (and
+    `FPDFFont_GetFlags` fails on it), so the font tells us nothing and the
+    metrics have to: every glyph of a monospace line advances the same distance,
+    where a proportional line mixes narrow and wide glyphs. Four runs are the
+    minimum a verdict is worth judging on.
+    """
+    if len(ordered) < 4:
+        return False
+    advances = sorted(
+        ordered[i + 1].left - ordered[i].left for i in range(len(ordered) - 1)
+    )
+    if advances[0] <= 0:
+        return False
+    # The space between two words advances further than a glyph does, so it is
+    # filtered out before the spread is judged - "def f():" is monospace with or
+    # without the gap in the middle of it.
+    median = advances[len(advances) // 2]
+    glyphs = [a for a in advances if 0.5 * median <= a <= 1.5 * median]
+    if len(glyphs) < 3:
+        return False
+    mean = sum(glyphs) / len(glyphs)
+    if mean <= 0:
+        return False
+    spread = (sum((a - mean) ** 2 for a in glyphs) / len(glyphs)) ** 0.5
+    return spread / mean < 0.12
+
+
+def _merge_line(runs: list[_Run]) -> tuple[str, float, bool, float, float, float]:
     """One drawn line as Markdown text, its largest size, and its geometry.
 
     Adjacent runs that share a style are joined into one span, so a bold phrase
@@ -597,19 +646,34 @@ def _merge_line(runs: list[_Run]) -> tuple[str, float, bool, float, float]:
             span[2] = run.right
         else:
             spans.append([run.text, key, run.right, run.size])
-    mono_line = all(run.mono for run in ordered)
-    text = (
-        " ".join(run.text for run in ordered)
-        if mono_line
-        else " ".join(_styled(part, key) for part, key, _right, _size in spans)
-    )
-    text = " ".join(text.split())
+    mono_line = all(run.mono for run in ordered) or _looks_monospace(ordered)
+    if mono_line:
+        # Mono runs are concatenated, not spaced: a Chromium code line arrives
+        # as one run per glyph, so joining them with " " spelled "d e f f ( ) :".
+        # No gap heuristic either - in a monospace face the space is a real
+        # glyph (carried as the edge-space marker), while the gap after a
+        # narrow glyph like ":" would wrongly look like one.
+        text = "".join(run.text for run in ordered).rstrip()
+    else:
+        text = " ".join(_styled(part, key) for part, key, _right, _size in spans)
+    if mono_line:
+        # Indentation is the only structure an indented block has, so a code
+        # line keeps its leading spaces.
+        text = text.rstrip()
+    else:
+        text = " ".join(text.split())
+    if not mono_line:
+        # A space that survived between a styled span and its punctuation is a
+        # run-boundary artefact - "**emphasis** ," - not something the author
+        # typed, so it goes.
+        text = re.sub(r" ([,.;:!?)\]])", r"\1", text)
     return (
         text,
         max(run.size for run in ordered),
         mono_line,
         max(run.top for run in ordered),
         min(run.top - run.size for run in ordered),
+        min(run.left for run in ordered),
     )
 
 
@@ -626,10 +690,15 @@ def _body_size(runs: list[_Run]) -> float:
 
 def _lines(
     runs: list[_Run], body: float
-) -> list[tuple[str, float, bool, float, float]]:
-    """Group runs into drawn lines, top to bottom."""
+) -> list[tuple[str, float, bool, float, float, float]]:
+    """Group runs into drawn lines, top to bottom.
+
+    Each line is ``(text, size, mono, top, bottom, left)``; ``left`` is its
+    leftmost edge, which is how a Chromium-printed bulleted list is read when
+    the bullet glyph itself is not in the text layer.
+    """
     ordered = sorted(runs, key=lambda run: (-run.top, run.left))
-    lines: list[tuple[str, float, bool, float, float]] = []
+    lines: list[tuple[str, float, bool, float, float, float]] = []
     current: list[_Run] = []
 
     for run in ordered:
