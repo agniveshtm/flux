@@ -127,21 +127,36 @@ Review findings fixed afterwards:
 One review finding was checked and rejected: the claim that
 `${GITHUB_TOKEN:+-H "Authorization: Bearer $GITHUB_TOKEN"}` passes its quotes
 through as literals. Tested in Git Bash - curl receives exactly two arguments.
-
-## 2026-10-10 (Site data layer)
-
-- Deleted the whole cache pipeline: `update-cache.yml`, `docs/cache.json`, `scripts/build_cache.py` and `scripts/build_cache.jq`. The site now fetches the GitHub REST API on every load with a terminal 2-minute localStorage copy. Rationale in DECISIONS 2026-10-10.
-- Merged PR #10 (`ee2affa`), closing the review round: the cache was made cache-first so the fetch is skipped entirely while a fresh copy exists, and the failure message now links to GitHub instead of printing the words.
-- Verified in headless Chrome that the cached path makes zero network calls, by blocking `api.github.com` and requiring the cached copy to render anyway.
-
-## 2026-10-14 (Audit fixes)
-
-- Audited the app before the HEIF/HEIC/SVG work and found seven defects; all are now fixed and each new test was proven able to fail before being kept.
-- The preselected conversion target was AVIF for every dropped file, because `getDefaultTargetFormat` took `targets[0]` of a sorted matrix. Now driven by an explicit `TARGET_PREFERENCE` with AVIF last (DECISIONS 2026-10-14).
-- Six further defects in the same area, all fixed: `getSupportedFormats()` under-reported `jpeg`; dropped files were matched to rows by name alone; duplicate detection dropped distinct files sharing name and size; a batch with the same input twice shared one output and lost the second; pruned rows leaked object URLs; and the preview allowlist admitted `.bmp`/`.tif`/`.tiff`, which Flux cannot convert.
-- Packaging: PyInstaller moved out of runtime dependencies, the installer's fallback version corrected from 0.1.0, and the Inno script now declares the x64 architecture it actually builds (DECISIONS 2026-10-14).
-- Two follow-up review findings on those fixes: dropped rows with no path are no longer discarded by the duplicate check, and `check-frontend.js` now runs a behavioural check on the default-target derivation - reverting to `targets[0]` left the pytest green, which is what the review caught.
-- Raised the HEIF/HEIC/SVG issue, then scoped SVG out: neither rasterizer works on this host (cairosvg needs a native cairo library no wheel ships; svglib's renderer is cairo-backed too), and raster-to-SVG output cannot be done honestly.
+
+
+## 2026-10-10 (Site data layer)
+
+
+
+- Deleted the whole cache pipeline: `update-cache.yml`, `docs/cache.json`, `scripts/build_cache.py` and `scripts/build_cache.jq`. The site now fetches the GitHub REST API on every load with a terminal 2-minute localStorage copy. Rationale in DECISIONS 2026-10-10.
+
+- Merged PR #10 (`ee2affa`), closing the review round: the cache was made cache-first so the fetch is skipped entirely while a fresh copy exists, and the failure message now links to GitHub instead of printing the words.
+
+- Verified in headless Chrome that the cached path makes zero network calls, by blocking `api.github.com` and requiring the cached copy to render anyway.
+
+
+
+## 2026-10-14 (Audit fixes)
+
+
+
+- Audited the app before the HEIF/HEIC/SVG work and found seven defects; all are now fixed and each new test was proven able to fail before being kept.
+
+- The preselected conversion target was AVIF for every dropped file, because `getDefaultTargetFormat` took `targets[0]` of a sorted matrix. Now driven by an explicit `TARGET_PREFERENCE` with AVIF last (DECISIONS 2026-10-14).
+
+- Six further defects in the same area, all fixed: `getSupportedFormats()` under-reported `jpeg`; dropped files were matched to rows by name alone; duplicate detection dropped distinct files sharing name and size; a batch with the same input twice shared one output and lost the second; pruned rows leaked object URLs; and the preview allowlist admitted `.bmp`/`.tif`/`.tiff`, which Flux cannot convert.
+
+- Packaging: PyInstaller moved out of runtime dependencies, the installer's fallback version corrected from 0.1.0, and the Inno script now declares the x64 architecture it actually builds (DECISIONS 2026-10-14).
+
+- Two follow-up review findings on those fixes: dropped rows with no path are no longer discarded by the duplicate check, and `check-frontend.js` now runs a behavioural check on the default-target derivation - reverting to `targets[0]` left the pytest green, which is what the review caught.
+
+- Raised the HEIF/HEIC/SVG issue, then scoped SVG out: neither rasterizer works on this host (cairosvg needs a native cairo library no wheel ships; svglib's renderer is cairo-backed too), and raster-to-SVG output cannot be done honestly.
+
 
 ## 2026-10-15 (Phase 1.3 - HEIF/HEIC)
 
@@ -407,3 +422,20 @@ through as literals. Tested in Git Bash - curl receives exactly two arguments.
 
 - Tests 264 → 275 (PDF text extraction, the no-text-layer refusal, a broken PDF, the pdf-row matrix, a PDF page rendered to PNG and asserted non-blank, and the per-library gating cases), `check-frontend` and all seven UI checks green, and the suite is 258 passed / 17 skipped in the no-sidecar shape CI runs.
 
+## 2026-12-15 (Phase 3.2 shipped: Markdown to PDF, and PDF back to Markdown)
+
+- **Both remaining document conversions are in.** Markdown → PDF prints the *same* standalone HTML the HTML target writes, through WebView2's `PrintToPdfAsync` on a hidden second window — no new dependency, and the PDF is laid out by the engine the app already ships. PDF → Markdown reads `pypdfium2` page objects and infers structure: headings from font size, **bold and italic from the font's own name and weight**, code blocks and inline code from a monospace family, lists from their markers, paragraphs from the gap between lines, wrapped lines rejoined, hyphen splits healed.
+
+- **`md` is a third writer in the family, and one per output format still.** `MarkdownConverter` now writes `html` and `pdf` (the print of its own HTML), `PdfConverter` writes `md`. The derived matrix follows: a `.md` row offers html/pdf/txt, a `.pdf` row offers md/txt plus every image target — and no PDF offers HTML, no Markdown offers itself.
+
+- **The print stylesheet carries the fidelity contract, because the HTML is the only thing CI can test.** `@media print` sets A4 with 18 mm margins, `print-color-adjust: exact` so header shading survives, `white-space: pre-wrap` + `overflow-wrap: anywhere` so a long code line wraps instead of clipping, `break-inside: avoid` on rows/images/code, and `break-after: avoid` on headings so none is stranded at a page bottom. A `<base>` tag anchors relative image paths to the source document's directory — in the HTML export and in the print view alike.
+
+- **Font names, not glyph boxes.** Measuring size from a run's bounding box was wrong (a line of "acemn" is shorter than one with descenders, so a 10 pt bullet read smaller than 10 pt prose) — the PDF's own font object gives the size and the name, and the name is what makes bold/italic recovery possible at all. Code keeps its leading whitespace because monospace whitespace *is* structure; prose collapses it.
+
+- **A corpus replaced the adjectives.** Issue #50 was rewritten as an element-by-element contract, and `tests/documents/corpus/*.md` now holds the files: blocks and inline elements, tables with alignment, code with a 200-character line, raw HTML, a remote image and a relative one. `tests/test_documents_fidelity.py` asserts each row of that table against the rendered HTML — headings, `<strong>`/`<em>`/`<del>`, task-list checkboxes that are boxes and not the literal `[x]`, table alignment, escaped `<script>`, the print stylesheet's rules, the `<base>` anchor.
+
+- **The one thing CI cannot run is the print itself.** WebView2 will not initialise a control headlessly, so the printer is a seam (`MarkdownConverter(printer=...)`) and the suite pins everything around it: the HTML handed over, a failed print leaving no file behind, `pdf` vanishing from the target list when printing is unavailable. The real round-trip is an unchecked acceptance criterion and needs one desktop run.
+
+- **The donut's colour ramp ran out of resolution again** at 22 slices: computed style rounds to whole HSL, and a ramp that moved only saturation and lightness topped out around 13 distinct colours, so two formats shared a rim — `check-layout.js` catches that, every time. The first fix widened the **hue** from 336 to 356, which made the end of the ramp read as pink next to the rest of the ring; the accent's single hue (348) stays, and distinctness comes from a deeper lightness span instead — 55% down to 30%, bright crimson to dark red, all 22 unique.
+
+- Tests 280 → 304 (the corpus, PDF → Markdown recovery, the print seam, gating), `check-frontend` and all seven UI checks green, and the matrix parity pins extended for the two new outputs.

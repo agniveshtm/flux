@@ -105,7 +105,9 @@ const CODEC_LABELS = {
 const TARGET_PREFERENCE = [
   'mp4', 'webm', 'mkv', 'mov', 'avi',
   'mp3', 'wav', 'aiff', 'opus',
-  'html', 'txt',
+  // PDF first for a .md row, Markdown first for a .pdf row - what people
+  // actually want from each direction, and a file is never its own target.
+  'pdf', 'md', 'html', 'txt',
   'jpg', 'png', 'webp', 'ico', 'gif', 'heic', 'avif',
 ];
 

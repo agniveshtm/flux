@@ -13,7 +13,9 @@ document is actually converted), and the gate needs no import to answer.
 from __future__ import annotations
 
 import html
+import re
 import unicodedata
+from dataclasses import dataclass
 from importlib.util import find_spec
 
 # .md is the everyday extension; .markdown is the unabbreviated one some editors
@@ -28,6 +30,9 @@ PDF_INPUT_FORMATS = ("pdf",)
 # converter; `txt` can only have one writer (see the ADR of 2026-12-12).
 MARKDOWN_OUTPUT_FORMATS = ("html",)
 TEXT_OUTPUT_FORMATS = ("txt",)
+# Markdown as an *output* only: reconstructed from a PDF. A `.md` row never
+# offers it back, because a file is never a target of itself.
+MARKDOWN_FROM_PDF_OUTPUT_FORMATS = ("md",)
 
 # Tables, strikethrough, task lists and footnotes are the parts of GitHub
 # Flavored Markdown a README or a notes file actually uses, and mistune ships
@@ -104,7 +109,7 @@ def _strip_control(text: str) -> str:
     )
 
 
-def render_html(source: str, title: str) -> str:
+def render_html(source: str, title: str, base_dir: Path | None = None) -> str:
     """Render Markdown to one standalone HTML document.
 
     Raw HTML in the source is **escaped, not passed through**. mistune leaves
@@ -114,6 +119,11 @@ def render_html(source: str, title: str) -> str:
     carry script, and the app must never load one into its own page. Escaping
     costs nothing a Markdown author wants - GFM syntax all comes from the
     plugins, not from inline tags.
+
+    `base_dir` is the directory of the source document. Relative image paths
+    resolve against it (a `<base>` tag) rather than against wherever the output
+    happens to land - that is what a user with an `images/` folder beside their
+    README expects, and the print view needs the same anchor.
 
     The CSS is inlined because the output is a file the user opens somewhere
     else; a `<link>` would be a network request, and Flux promises none. For the
@@ -126,7 +136,11 @@ def render_html(source: str, title: str) -> str:
         renderer=_html_renderer(), plugins=list(MARKDOWN_PLUGINS)
     )
     body = renderer(source)
-    return _HTML_DOCUMENT.format(title=html.escape(title), body=body)
+    base = ""
+    if base_dir is not None:
+        href = html.escape(base_dir.resolve().as_uri().rstrip("/") + "/", quote=True)
+        base = f'<base href="{href}">\n'
+    return _HTML_DOCUMENT.format(title=html.escape(title), base=base, body=body)
 
 
 # Schemes that make an image a network fetch when the exported file is opened.
@@ -284,7 +298,7 @@ _HTML_DOCUMENT = """<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{title}</title>
+{base}<title>{title}</title>
 <style>
   :root {{ color-scheme: light dark; }}
   body {{
@@ -324,6 +338,27 @@ _HTML_DOCUMENT = """<!DOCTYPE html>
     blockquote {{ border-left-color: #3a3a42; color: #a9a9b4; }}
     th, td {{ border-color: #3a3a42; }}
   }}
+  /* Printing is its own layout, and this block is the fidelity contract:
+     A4 with sane margins, colours kept, nothing clipped, and no heading
+     stranded at the bottom of a page. Declared after the dark-mode block so
+     a dark OS theme does not produce a dark PDF - the two rules have the same
+     specificity and this one wins by order. */
+  @media print {{
+    @page {{ size: A4; margin: 18mm; }}
+    body {{ padding: 0; color: #111114; background: #ffffff; }}
+    main {{ max-width: none; }}
+    * {{ -webkit-print-color-adjust: exact; print-color-adjust: exact; }}
+    a {{ color: #111114; text-decoration: underline; }}
+    h1, h2, h3, h4, h5, h6 {{ break-after: avoid; page-break-after: avoid; }}
+    /* A code block wraps instead of clipping: a 200-character line is normal
+       in configs and URLs, and a clipped document is a failed conversion. */
+    pre {{ white-space: pre-wrap; overflow-wrap: anywhere; overflow: visible; }}
+    /* Cells break rather than widening the table past the page. */
+    table {{ table-layout: auto; width: 100%; }}
+    th, td {{ overflow-wrap: anywhere; word-break: break-word; }}
+    tr, img, pre, blockquote, li {{ break-inside: avoid; page-break-inside: avoid; }}
+    img {{ max-width: 100%; height: auto; }}
+  }}
 </style>
 </head>
 <body>
@@ -333,3 +368,488 @@ _HTML_DOCUMENT = """<!DOCTYPE html>
 </body>
 </html>
 """
+
+
+# --- PDF -> Markdown --------------------------------------------------------
+#
+# A PDF records glyphs at coordinates, not paragraphs, so nothing can be
+# extracted *as* Markdown: structure has to be inferred from what the page
+# actually says - font size for headings, font name for bold/italic and for
+# monospace, line position for paragraphs, leading markers for lists. Every
+# limit of that inference is documented in the PRD; what it recovers is pinned
+# by the tests, against PDFs built to be deliberately plain.
+
+# Font families whose presence means "this run is code".
+_MONO_FAMILIES = ("courier", "mono", "consolas", "menlo", "monaco", "fixed", "cascadia")
+
+# Bullets and numbered items, as they appear at the start of a drawn line.
+_BULLET = re.compile(r"^\s*(?:[•·◦▪‣*-]|\(?\d{1,3}[.)])\s+")
+
+# Hyphen characters a typesetter breaks a word on. Deliberately not the em or
+# en dash: those are punctuation and keep their space.
+_HYPHENS = ("-", "‐", "‑")
+
+# Height relative to the body text -> heading level. A title at twice the body
+# size is `#`, a section at 1.4x is `##`, a sub-heading at 1.15x is `###`.
+# h4-h6 are indistinguishable from body by size alone and are not recovered.
+_HEADING_RATIOS = ((1.8, 1), (1.35, 2), (1.12, 3))
+
+
+@dataclass(frozen=True)
+class _Run:
+    """One drawn text object, with the style its font gives it."""
+
+    text: str
+    size: float
+    bold: bool
+    italic: bool
+    mono: bool
+    left: float
+    right: float
+    top: float
+    # A font with no base and no family name. Chromium embeds its code face
+    # that way, so an anonymous run on a page whose anonymous lines measure as
+    # monospace is code even when the line is too short for the metrics to judge.
+    anonymous: bool = False
+
+
+def pdf_to_markdown(source: Path) -> str:
+    """Reconstruct Markdown from a PDF's text layer.
+
+    Returns an empty string for a document with no text layer at all (a scan),
+    so the caller reports "no text found" rather than writing a blank file.
+    """
+    import pypdfium2 as pdfium
+
+    document = pdfium.PdfDocument(str(source))
+    try:
+        pages = []
+        for index in range(len(document)):
+            page_markdown = _page_to_markdown(document[index])
+            if page_markdown:
+                pages.append(page_markdown)
+    finally:
+        document.close()
+    return "\n\n".join(pages)
+
+
+def _page_to_markdown(page: object) -> str:
+    runs = _page_runs(page)
+    if not runs:
+        return ""
+
+    body = _body_size(runs)
+    groups = _group_lines(runs, body)
+    anonymous_code = _anonymous_font_is_code(groups)
+    lines = [_merge_line(group, anonymous_code) for group in groups]
+    visible = [line for line in lines if line[0].strip()]
+    if not visible:
+        return ""
+
+    blocks: list[tuple[str, str]] = []
+    paragraph: list[str] = []
+    code: list[tuple[str, float, float]] = []  # text, left edge, glyph cell
+    previous_bottom: float | None = None
+    # The body margin is the leftmost text on the page. It is deliberately not
+    # the *most common* left edge: a list-heavy page has more items than prose,
+    # and taking their indent as the margin would flatten every list to prose.
+    margin = min(line[5] for line in visible)
+    # The shallowest hanging indent is the first nesting level and deeper lines
+    # nest in multiples of it. Measured rather than assumed to be N em, because
+    # Chromium's list padding is a fixed pixel width, so the em step shrinks as
+    # the font grows.
+    indents = [
+        (line[1], line[5] - margin)
+        for line in visible
+        if not line[2]
+        and line[1] > 0
+        and not _heading_level(line[1], body)
+        and not _list_marker(line[0])
+        and line[5] - margin >= line[1] * 1.2
+    ]
+    # The unit comes from body-sized lines where there are any: a small-print
+    # line indented 20pt still clears an indented-line bar but is no list step,
+    # and letting it set the unit would read a normal 28pt list indent as the
+    # second level.
+    body_sized = [indent for size, indent in indents if abs(size - body) < 0.5]
+    units = body_sized or [indent for _size, indent in indents]
+    first_level = min(units) if units else 0.0
+    # A list item has to sit at least half a nesting step in. An 8pt caption
+    # indented 12pt is indented for its own size (1.2em = 9.6pt) but is nowhere
+    # near a list's step, so the step keeps small print as prose.
+    item_indent = max(first_level * 0.5, 0.0)
+
+    def flush_paragraph() -> None:
+        if paragraph:
+            blocks.append(("paragraph", " ".join(paragraph)))
+            paragraph.clear()
+
+    def flush_code() -> None:
+        if code:
+            base = min(left for _text, left, _cell in code)
+            cells = sorted(cell for _text, _left, cell in code if cell > 0)
+            cell = cells[len(cells) // 2] if cells else 0.0
+            rendered = []
+            for text, left, _cell in code:
+                # Chromium draws no glyph for a code line's leading spaces, so
+                # the indent is measured in glyph cells from the block's own
+                # left edge. A line whose text already carries leading
+                # whitespace came from a producer that did draw them.
+                spaces = 0
+                if cell > 0 and not text[:1].isspace():
+                    spaces = max(0, int(round((left - base) / cell)))
+                rendered.append(" " * spaces + text)
+            blocks.append(("code", "\n".join(rendered)))
+            code.clear()
+
+    for text, size, mono_line, top, bottom, left, cell in lines:
+        if not text.strip():
+            # A zero-width run between two code lines (Chromium emits one) would
+            # otherwise end the fenced block after a single line.
+            continue
+        level = _heading_level(size, body)
+        if mono_line and not level:
+            flush_paragraph()
+            code.append((text, left, cell))
+            previous_bottom = bottom
+            continue
+        flush_code()
+        if level:
+            flush_paragraph()
+            # A heading is bold by size; wrapping it in ** ** as well would be
+            # markup the reader never wrote.
+            plain = text.replace("**", "").replace("`", "")
+            blocks.append(("heading", f"{'#' * level} {plain}"))
+            previous_bottom = bottom
+            continue
+        marker = _list_marker(text)
+        if not marker and not mono_line and size > 0:
+            # No marker in the text layer (Chromium draws `•` through CSS
+            # ::marker), so the hanging indent is what says "list item". One em
+            # of its own size, and at least half a nesting step, is the
+            # threshold; deeper indents nest.
+            indent = left - margin
+            if indent >= max(size * 1.2, item_indent):
+                depth = max(1, int(round(indent / first_level))) if first_level else 1
+                marker = "\t" * (depth - 1) + f"- {text}"
+        if marker:
+            flush_paragraph()
+            blocks.append(("item", marker))
+            previous_bottom = bottom
+            continue
+        if (
+            paragraph
+            and previous_bottom is not None
+            and previous_bottom - top > body * 0.8
+        ):
+            flush_paragraph()
+        _append_wrapped(paragraph, text)
+        previous_bottom = bottom
+
+    flush_paragraph()
+    flush_code()
+    return _join_blocks(blocks)
+
+
+def _page_runs(page: object) -> list[_Run]:
+    """Every text object on the page, with the style its font gives it."""
+    from pypdfium2 import raw
+
+    textpage = page.get_textpage()  # type: ignore[attr-defined]
+    runs: list[_Run] = []
+    for obj in page.get_objects(  # type: ignore[attr-defined]
+        filter=[raw.FPDF_PAGEOBJ_TEXT], textpage=textpage
+    ):
+        try:
+            raw = _strip_control(obj.extract())
+            size = float(obj.get_font_size())
+            font = obj.get_font()
+            try:
+                raw_names = " ".join(
+                    filter(None, (font.get_base_name(), font.get_family_name()))
+                )
+                weight = font.get_weight() or 0
+            finally:
+                font.close()
+            names = raw_names.lower()
+            left, bottom, right, top = obj.get_bounds()
+        except Exception:  # noqa: BLE001 - one bad object must not fail the page
+            continue
+        mono = any(family in names for family in _MONO_FAMILIES)
+        # Code keeps its leading whitespace - indentation is the only structure
+        # an indented block has in plain text - while prose collapses runs of
+        # spaces the typesetter left behind. The spaces at the *edges* of a run
+        # are kept as a marker: Chromium leaves the word space as a trailing
+        # space on the last glyph's object ("y " then "R"), and collapsing the
+        # run with split() drops it, gluing "Quarterly Report" together - the
+        # glyph boxes are set too tight for a gap to show it.
+        if mono:
+            text = raw.rstrip()
+        else:
+            collapsed = " ".join(raw.split())
+            leading = " " if raw[:1].isspace() else ""
+            trailing = " " if raw[-1:].isspace() and collapsed else ""
+            text = f"{leading}{collapsed}{trailing}"
+        # Chromium writes the space between two words as its own text object,
+        # so a whitespace-only run is a real space and not noise: dropping it
+        # glued the words together ("QuarterlyReport") and no amount of gap
+        # arithmetic could recover it - the glyphs are set kernel-tight around it.
+        if not text.strip():
+            if raw.strip() or not raw:
+                continue
+            text = " "
+        if size <= 0:
+            continue
+        runs.append(
+            _Run(
+                text=text,
+                size=size,
+                bold=weight >= 600 or "bold" in names,
+                italic="italic" in names or "oblique" in names,
+                mono=mono,
+                left=left,
+                right=right,
+                top=top,
+                anonymous=not raw_names.strip(),
+            )
+        )
+    return runs
+
+
+def _style_key(run: _Run) -> tuple[bool, bool, bool]:
+    return (run.bold, run.italic, run.mono)
+
+
+def _styled(text: str, key: tuple[bool, bool, bool]) -> str:
+    bold, italic, mono = key
+    # A space at the edge of a span belongs outside the markers: "**bold **" is
+    # not the emphasis the author wrote, "**bold** " is.
+    lead = " " if text.startswith(" ") else ""
+    trail = " " if text.endswith(" ") and text.strip() else ""
+    core = text.strip()
+    if not core:
+        return text
+    if mono:
+        return f"{lead}`{core}`{trail}"
+    if bold and italic:
+        return f"{lead}***{core}***{trail}"
+    if bold:
+        return f"{lead}**{core}**{trail}"
+    if italic:
+        return f"{lead}*{core}*{trail}"
+    return text
+
+
+def _looks_monospace(ordered: list[_Run]) -> bool:
+    """Whether a line was set in a monospace face - by its glyph advances.
+
+    Chromium embeds the code font with an *empty* base and family name (and
+    `FPDFFont_GetFlags` fails on it), so no font name can match and the metrics
+    have to: every glyph of a monospace line advances the same distance, where a
+    proportional line mixes narrow and wide glyphs. Four runs are the minimum a
+    verdict is worth judging on; a shorter line of the anonymous font is left to
+    `_anonymous_font_is_code`, which knows the font by then.
+    """
+    if len(ordered) < 4:
+        return False
+    advances = sorted(
+        ordered[i + 1].left - ordered[i].left for i in range(len(ordered) - 1)
+    )
+    if advances[0] <= 0:
+        return False
+    # The space between two words advances further than a glyph does, so it is
+    # filtered out before the spread is judged - "def f():" is monospace with or
+    # without the gap in the middle of it.
+    median = advances[len(advances) // 2]
+    glyphs = [a for a in advances if 0.5 * median <= a <= 1.5 * median]
+    if len(glyphs) < 3:
+        return False
+    mean = sum(glyphs) / len(glyphs)
+    if mean <= 0:
+        return False
+    spread = (sum((a - mean) ** 2 for a in glyphs) / len(glyphs)) ** 0.5
+    return spread / mean < 0.12
+
+
+def _merge_line(
+    runs: list[_Run], anonymous_code: bool = False
+) -> tuple[str, float, bool, float, float, float, float]:
+    """One drawn line as Markdown text, its largest size and its geometry.
+
+    Adjacent runs that share a style are joined into one span, so a bold phrase
+    split into three text objects by the typesetter does not come back as
+    `**a** **b** **c**`. The returned geometry is ``(top, bottom, left, cell)``:
+    the vertical and left edges of the line and, for a monospace line, the width
+    of one glyph cell (0.0 when the line is too short to measure it).
+    """
+    ordered = sorted(runs, key=lambda run: run.left)
+    # Chromium writes one text object per glyph, so the runs of a word arrive as
+    # separate runs at successive x positions. A run is glued to the previous
+    # one unless the gap between them is wide enough to be a space - the
+    # typesetter already laid the line out, and the geometry is what says where
+    # its spaces were. Joining with " " spelled every word out letter by letter.
+    spans: list[list] = []  # [text, style key, previous right edge, size, gap before]
+    for run in ordered:
+        key = _style_key(run)
+        if spans and spans[-1][1] == key:
+            span = spans[-1]
+            if run.left - span[2] > run.size * 0.25 and not span[0].endswith(" "):
+                span[0] += " "
+            span[0] += run.text
+            span[2] = run.right
+        else:
+            # A style change inside a word ("un**believ**able") is a new span
+            # with no gap before it; joining every span with a space spelled
+            # that "un **believ** able". The same gap rule decides here.
+            gap = bool(spans) and run.left - spans[-1][2] > run.size * 0.25
+            spans.append([run.text, key, run.right, run.size, gap])
+    mono_line = (
+        all(run.mono for run in ordered)
+        or _looks_monospace(ordered)
+        or (anonymous_code and all(run.anonymous for run in ordered))
+    )
+    cell = _cell_advance(ordered) if mono_line else 0.0
+    if mono_line:
+        # Mono runs are concatenated, not spaced: a Chromium code line arrives
+        # as one run per glyph, so joining them with " " spelled "d e f f ( ) :".
+        # No gap heuristic either - in a monospace face the space is a real
+        # glyph (carried as the edge-space marker), while the gap after a
+        # narrow glyph like ":" would wrongly look like one. A code line keeps
+        # its leading spaces (the indent of a print is recovered from the line's
+        # x offset, not from the text layer).
+        text = "".join(run.text for run in ordered).rstrip()
+    else:
+        pieces: list[str] = []
+        for part, key, _right, _size, gap in spans:
+            styled = _styled(part, key)
+            if (
+                gap
+                and pieces
+                and not styled.startswith(" ")
+                and not pieces[-1].endswith(" ")
+            ):
+                pieces.append(" ")
+            pieces.append(styled)
+        # A span join can leave a doubled or edge space; prose is one line.
+        text = " ".join("".join(pieces).split())
+        # A space that survived between a styled span and its punctuation is a
+        # run-boundary artefact - "**emphasis** ," - not something the author
+        # typed, so it goes.
+        text = re.sub(r" ([,.;:!?)\]])", r"\1", text)
+    return (
+        text,
+        max(run.size for run in ordered),
+        mono_line,
+        max(run.top for run in ordered),
+        min(run.top - run.size for run in ordered),
+        min(run.left for run in ordered),
+        cell,
+    )
+
+
+def _cell_advance(ordered: list[_Run]) -> float:
+    """The width of one glyph cell on a monospace line, or 0.0 if unknown.
+
+    A run can carry more than one glyph (Chromium keeps a word space on the run
+    that precedes it, as a trailing space), so the distance to the next run is
+    divided by the characters this one drew. The median ignores the kerning
+    around punctuation.
+    """
+    advances = sorted(
+        (ordered[index + 1].left - ordered[index].left) / len(ordered[index].text)
+        for index in range(len(ordered) - 1)
+        if ordered[index].text
+    )
+    advances = [advance for advance in advances if advance > 0]
+    return advances[len(advances) // 2] if advances else 0.0
+
+
+def _body_size(runs: list[_Run]) -> float:
+    """The page's dominant font size, weighted by how much text carries it."""
+    weights: dict[float, int] = {}
+    for run in runs:
+        key = round(run.size, 1)
+        weights[key] = weights.get(key, 0) + len(run.text)
+    if not weights:
+        return 1.0
+    return max(weights.items(), key=lambda item: item[1])[0] or 1.0
+
+
+def _group_lines(runs: list[_Run], body: float) -> list[list[_Run]]:
+    """Group runs into drawn lines, top to bottom."""
+    ordered = sorted(runs, key=lambda run: (-run.top, run.left))
+    groups: list[list[_Run]] = []
+    current: list[_Run] = []
+    for run in ordered:
+        if current and abs(run.top - current[0].top) > body * 0.5:
+            groups.append(current)
+            current = []
+        current.append(run)
+    if current:
+        groups.append(current)
+    return groups
+
+
+def _anonymous_font_is_code(groups: list[list[_Run]]) -> bool:
+    """Whether the page's unnamed font is its code face.
+
+    Chromium embeds the code font with an empty base and family name, so no font
+    name can match. On a page where the anonymous lines measure as monospace
+    (which only `_looks_monospace` can say for a line long enough to judge), the
+    font itself is the code face - and every *other* anonymous line, including a
+    one-glyph line like "}" that the metrics cannot judge, is code too.
+    """
+    for group in groups:
+        if all(run.anonymous for run in group) and _looks_monospace(
+            sorted(group, key=lambda run: run.left)
+        ):
+            return True
+    return False
+
+
+def _heading_level(size: float, body: float) -> int:
+    if body <= 0:
+        return 0
+    ratio = size / body
+    for minimum, level in _HEADING_RATIOS:
+        if ratio >= minimum:
+            return level
+    return 0
+
+
+def _list_marker(text: str) -> str:
+    """The Markdown line for a list item, or "" when this is not one."""
+    match = _BULLET.match(text)
+    if not match:
+        return ""
+    body = text[match.end():].strip()
+    if not body:
+        return ""
+    lead = match.group(0).strip()
+    if lead[0].isdigit() or (lead[0] == "(" and lead[1:2].isdigit()):
+        return f"{lead} {body}"
+    return f"- {body}"
+
+
+def _append_wrapped(paragraph: list[str], text: str) -> None:
+    """Add a line to the paragraph, healing a hyphenated word split."""
+    if paragraph and paragraph[-1].endswith(_HYPHENS):
+        paragraph[-1] = paragraph[-1][:-1] + text
+        return
+    paragraph.append(text)
+
+
+def _join_blocks(blocks: list[tuple[str, str]]) -> str:
+    """Join blocks as Markdown: list items stay tight, code gets its fences."""
+    out = ""
+    previous_kind = ""
+    for kind, text in blocks:
+        rendered = f"```\n{text}\n```" if kind == "code" else text
+        if not out:
+            out = rendered
+        elif kind == "item" and previous_kind == "item":
+            out += "\n" + rendered
+        else:
+            out += "\n\n" + rendered
+        previous_kind = kind
+    return out

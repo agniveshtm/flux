@@ -130,7 +130,7 @@ const { check, finish, instrumentFrontend, openPage } = require('./lib');
     check('the centre cycles to the document ring', documentRing.centre === 'DOC',
       `the centre reads "${documentRing.centre}"`);
     check('the document ring shows every document target',
-      JSON.stringify(documentRing.labels) === JSON.stringify(['HTML', 'TXT']),
+      JSON.stringify(documentRing.labels) === JSON.stringify(['HTML', 'MD', 'PDF', 'TXT']),
       `the document ring shows ${JSON.stringify(documentRing.labels)}`);
     check('the document ring draws slices, not a placeholder circle',
       documentRing.placeholder === 0,

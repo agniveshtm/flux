@@ -41,8 +41,10 @@ from flux.services.documents import (
 from flux.services.documents_converter import (
     DocumentConverter,
     MarkdownConverter,
+    PdfConverter,
     PlainTextConverter,
 )
+from flux.services.pdf_print import print_available
 from pdf_fixture import write_pdf
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -105,11 +107,14 @@ def _document_pdf(tmp_path: Path, name: str = "report.pdf") -> Path:
 # --- what each converter declares ---------------------------------------------
 
 
-def test_the_markdown_converter_writes_html_only() -> None:
+def test_the_markdown_converter_writes_html_and_pdf() -> None:
     converter = MarkdownConverter()
     assert converter.kind == "document"
     assert converter.supported_input_formats == list(MARKDOWN_INPUT_FORMATS)
-    assert converter.supported_output_formats == list(MARKDOWN_OUTPUT_FORMATS)
+    expected = [*MARKDOWN_OUTPUT_FORMATS]
+    if print_available():
+        expected.append("pdf")
+    assert converter.supported_output_formats == expected
     # No codec choice inside a document, and no extra ring membership.
     assert converter.supported_output_codecs == {}
     assert converter.also_video_outputs == ()
@@ -410,12 +415,14 @@ def test_rings_are_derived_from_the_converters_present() -> None:
     registry = ConverterRegistry()
     registry.register(MarkdownConverter())
     registry.register(PlainTextConverter())
+    registry.register(PdfConverter())
 
     rings = registry.supported_output_rings
     assert set(rings) == {"document"}
-    assert rings["document"] == sorted(
-        [*MARKDOWN_OUTPUT_FORMATS, *TEXT_OUTPUT_FORMATS]
-    )
+    expected = set()
+    for converter in (MarkdownConverter(), PlainTextConverter(), PdfConverter()):
+        expected |= set(converter.supported_output_formats)
+    assert rings["document"] == sorted(expected)
 
 def test_format_characters_survive_text_extraction() -> None:
     """Only control codes are stripped, not Unicode format marks.
@@ -433,3 +440,88 @@ def test_format_characters_survive_text_extraction() -> None:
     assert _strip_control("a\x02b\x1fc") == "abc"
     # Whitespace survives.
     assert _strip_control("a\tb\nc") == "a\tb\nc"
+
+
+# --- Markdown -> PDF (the print seam) -----------------------------------------
+
+
+def test_markdown_to_pdf_prints_the_rendered_html(tmp_path: Path) -> None:
+    """The printer gets the same standalone HTML the HTML target writes.
+
+    The real print needs a live WebView2, which no headless run can start, so
+    the converter's side is exercised with an injected printer: what matters is
+    that the HTML handed over carries the print stylesheet and the document's
+    base directory, and that the file it produces is kept.
+    """
+    captured: dict[str, object] = {}
+
+    def fake_printer(html: str, output_path: Path) -> None:
+        captured["html"] = html
+        output_path.write_bytes(b"%PDF-1.4 fake\n")
+
+    source = _write(tmp_path, "notes.md", DOCUMENT)
+    result = _convert(
+        tmp_path, source, "pdf", converter=MarkdownConverter(printer=fake_printer)
+    )
+
+    assert result.errors == []
+    output = Path(result.output_paths[0])
+    assert output.name == "notes.pdf"
+    assert output.read_bytes().startswith(b"%PDF")
+    html = captured["html"]
+    assert isinstance(html, str)
+    assert "@media print" in html and "size: A4" in html
+    assert "<base href=" in html, "relative images need the source directory anchor"
+
+
+def test_a_failed_print_leaves_no_file_behind(tmp_path: Path) -> None:
+    from flux.services.pdf_print import PrintError
+
+    def broken_printer(html: str, output_path: Path) -> None:
+        raise PrintError("WebView2 did not initialise")
+
+    source = _write(tmp_path, "notes.md", "# Title\n")
+    result = _convert(
+        tmp_path, source, "pdf", converter=MarkdownConverter(printer=broken_printer)
+    )
+
+    assert result.errors and "WebView2 did not initialise" in result.errors[0]
+    assert result.output_paths == []
+    assert list((tmp_path / "out").iterdir()) == []
+
+
+def test_pdf_output_is_not_offered_when_printing_is_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "flux.services.documents_converter.print_available", lambda: False
+    )
+    converter = MarkdownConverter()
+    assert "pdf" not in converter.supported_output_formats
+    assert converter.supported_output_formats == list(MARKDOWN_OUTPUT_FORMATS)
+
+
+def test_the_pdf_converter_reads_pdf_and_writes_markdown() -> None:
+    converter = PdfConverter()
+    assert converter.kind == "document"
+    assert converter.supported_input_formats == list(PDF_INPUT_FORMATS)
+    assert converter.supported_output_formats == ["md"]
+
+
+def test_pdf_becomes_markdown_end_to_end(tmp_path: Path) -> None:
+    source = _document_pdf(tmp_path)
+    result = _convert(tmp_path, source, "md", converter=PdfConverter())
+
+    assert result.errors == []
+    output = Path(result.output_paths[0])
+    assert output.name == "report.md"
+    markdown = output.read_text(encoding="utf-8")
+    assert markdown.startswith("# Quarterly Report")
+    assert "Body text of the report." in markdown
+
+
+def test_a_scanned_pdf_writes_no_markdown(tmp_path: Path) -> None:
+    source = write_pdf(tmp_path / "scan.pdf", [])
+    result = _convert(tmp_path, source, "md", converter=PdfConverter())
+    assert result.errors and "no text found" in result.errors[0]
+    assert result.output_paths == []

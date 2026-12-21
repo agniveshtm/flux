@@ -187,7 +187,14 @@ window.Flux.FormatDonut = {
         // each slice's inset border, so the ring still reads as red in
         // both themes while the well beneath it flips dark to light.
         const t = all.length > 1 ? chosen / (all.length - 1) : 0;
-        map[id] = `hsl(348, ${Math.round(78 + 14 * t)}%, ${Math.round(55 - 13 * t)}%)`;
+        // One hue (the accent's 348) - the ring is meant to read as a single
+        // crimson family, and a hue axis wide enough to buy distinctness made
+        // the end of the ramp look pink next to the rest. Distinctness comes
+        // from the lightness span instead. The light end stops at 50%, which is
+        // the accent's own weight: at 55% the brightest slice (ICO, slot 0)
+        // read as pink against the deep reds. The computed style rounds to
+        // whole HSL, which is why the span has to be this wide.
+        map[id] = `hsl(348, ${Math.round(78 + 14 * t)}%, ${Math.round(50 - 22 * t)}%)`;
       });
       return map;
     },
