@@ -196,9 +196,136 @@ def test_a_bullet_with_no_marker_is_read_from_the_hanging_indent(
     ]
     markdown = pdf_to_markdown(write_pdf(tmp_path / "indent.pdf", runs))
 
-    assert "- first item" in markdown
-    assert "- second item" in markdown
-    assert "- Body text" not in markdown
+    # Exact lines, not substrings: a leading tab would make a first-level item
+    # a nested one, and "- first item" in "\t- first item" would still pass.
+    assert markdown.splitlines() == [
+        "Body text at the margin.",
+        "",
+        "- first item",
+        "- second item",
+        "",
+        "Another body paragraph line here.",
+    ]
+
+
+def test_a_list_heavy_page_keeps_its_list(tmp_path: Path) -> None:
+    """The margin is the leftmost text on the page, not the most common edge.
+
+    Four items against one prose line make the items the modal left edge; taking
+    that as the margin would leave every item with zero indent and flatten the
+    whole page into one paragraph.
+    """
+    runs = [
+        ("One intro line.", 10, 72, 760),
+        ("alpha", 10, 100.4, 730),
+        ("beta", 10, 100.4, 716),
+        ("gamma", 10, 100.4, 702),
+        ("delta", 10, 100.4, 688),
+    ]
+    markdown = pdf_to_markdown(write_pdf(tmp_path / "heavy.pdf", runs))
+
+    assert markdown.splitlines() == [
+        "One intro line.",
+        "",
+        "- alpha",
+        "- beta",
+        "- gamma",
+        "- delta",
+    ]
+
+
+def test_nesting_depth_comes_from_the_measured_indent(tmp_path: Path) -> None:
+    """One indent step is ~30pt at this size, not the 17.5pt a 1.75em divisor assumes.
+
+    The first-level item's indent is the unit: a longer indent nests in multiples
+    of it, which is what keeps "nested bullet" one level in rather than three.
+    """
+    runs = [
+        ("Body text at the margin.", 10, 72, 760),
+        ("first bullet", 10, 100.4, 730),
+        ("nested bullet", 10, 129.2, 716),
+        ("Another body line here.", 10, 72, 680),
+    ]
+    markdown = pdf_to_markdown(write_pdf(tmp_path / "nested.pdf", runs))
+
+    assert markdown.splitlines() == [
+        "Body text at the margin.",
+        "",
+        "- first bullet",
+        "\t- nested bullet",
+        "",
+        "Another body line here.",
+    ]
+
+
+def test_a_style_change_inside_a_word_adds_no_space(tmp_path: Path) -> None:
+    """A bold fragment in the middle of a word is one word, not three.
+
+    The three runs are set where the typesetter put them: the bold run starts
+    where the plain run ends, so there is no gap for a space.
+    """
+    runs = [
+        ("Body text for size.", 10, 72, 760),
+        ("A word with un", 10, 72, 720),
+        ("believ", 10, 137, 720, "bold"),
+        ("able inside it.", 10, 166, 720),
+    ]
+    markdown = pdf_to_markdown(write_pdf(tmp_path / "midword.pdf", runs))
+
+    assert "A word with un**believ**able inside it." in markdown, markdown
+
+
+def test_a_short_anonymous_font_line_is_still_code() -> None:
+    """A one-glyph code line cannot be measured, so the page's font decides it.
+
+    Chromium's code font has an empty base and family name and a closing brace
+    is a single text object: the advance heuristic has nothing to judge. Once an
+    anonymous line on the page measures as monospace, the font is the code face
+    and the short line is code too - otherwise "}" ends the fence early.
+    """
+    from flux.services.documents import (
+        _Run,
+        _anonymous_font_is_code,
+        _merge_line,
+    )
+
+    def run(text: str, left: float) -> _Run:
+        return _Run(
+            text=text, size=14.4, bold=False, italic=False, mono=False,
+            left=left, right=left + 6.0, top=700.0, anonymous=True,
+        )
+
+    code_line = [run(ch, 72 + i * 6.0) for i, ch in enumerate("def f():")]
+    brace = [run("}", 72.0)]
+
+    assert _anonymous_font_is_code([code_line, brace]) is True
+    assert _merge_line(brace, anonymous_code=True)[2] is True
+    # Without an established anonymous code face a lone glyph is not code.
+    assert _merge_line(brace)[2] is False
+
+
+def test_code_indentation_comes_from_the_line_offset(tmp_path: Path) -> None:
+    """Chromium draws no glyph for a code line's leading spaces.
+
+    Indentation is only a position, so it is recovered in glyph cells from the
+    block's own left edge - otherwise a fenced block comes back flush left.
+    """
+    runs = [
+        ("Intro prose.", 10, 72, 760),
+        ("de", 10, 72, 720, "mono"),
+        ("f f():", 10, 84, 720, "mono"),
+        ("if", 10, 96, 706, "mono"),
+        (" True:", 10, 108, 706, "mono"),
+        ("re", 10, 120, 692, "mono"),
+        ("turn 1", 10, 132, 692, "mono"),
+        ("Trailing prose.", 10, 72, 660),
+    ]
+    markdown = pdf_to_markdown(write_pdf(tmp_path / "cells.pdf", runs))
+
+    assert (
+        "```\ndef f():\n    if True:\n        return 1\n```" in markdown
+    ), markdown
+    assert "Intro prose." in markdown and "Trailing prose." in markdown
 
 
 def test_a_monospace_line_is_detected_by_uniform_advances() -> None:

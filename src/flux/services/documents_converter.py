@@ -1,15 +1,17 @@
-"""Document conversion: Markdown to HTML, Markdown and PDF to plain text.
+"""Document conversion: Markdown to HTML or a PDF of it, and PDF to Markdown.
 
-Two converters, not one, because the registry allows a single writer per output
-format and `txt` has two legitimate producers: the Markdown walk (the same parse
-that feeds HTML) and PDF text extraction. Splitting by *output* keeps that rule
-while leaving the input→target matrix identical from the user's side — a `.md`
-row still offers HTML and TXT, a `.pdf` row offers TXT.
+Three converters, not one, because the registry allows a single writer per
+output format and `txt` and `md` both have two legitimate producers: the
+Markdown walk (the same parse that feeds HTML) and PDF text extraction. Splitting
+by *output* keeps that rule while leaving the input→target matrix identical from
+the user's side — a `.md` row still offers HTML, PDF and TXT, a `.pdf` row
+offers Markdown, TXT and stills.
 
-    MarkdownConverter   md, markdown  ->  html
-    PlainTextConverter  md, markdown, pdf  ->  txt
+    MarkdownConverter   md, markdown      ->  html, pdf
+    PlainTextConverter  md, markdown, pdf ->  txt
+    PdfConverter        pdf               ->  md
 
-Both declare `kind="document"`, so they share one donut ring.
+All three declare `kind="document"`, so they share one donut ring.
 """
 
 from __future__ import annotations
@@ -104,8 +106,9 @@ class MarkdownConverter(DocumentConverter):
         formats = list(MARKDOWN_OUTPUT_FORMATS)
         # PDF output is a *print* of the HTML rendering, so it needs both the
         # renderer and a working print engine; a build that can render but not
-        # print simply offers one fewer target.
-        if print_available():
+        # print simply offers one fewer target. An injected printer *is* a
+        # working print engine, so it counts on its own.
+        if self._printer is not None or print_available():
             formats.append("pdf")
         return formats
 

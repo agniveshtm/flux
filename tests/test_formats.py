@@ -284,7 +284,7 @@ def test_frontend_mock_kinds_match_the_backend() -> None:
     unavailable = (
         set(VIDEO_OUTPUT_FORMATS) - set(video_outputs)
     ) | (set(AUDIO_OUTPUT_FORMATS) - set(audio_outputs)) | (
-        set(MARKDOWN_OUTPUT_FORMATS) - set(document_outputs)
+        set(DOCUMENT_OUTPUT_FORMATS) - set(document_outputs)
     )
     kinds = {fmt: kind for fmt, kind in kinds.items() if fmt not in unavailable}
 
@@ -343,8 +343,13 @@ def test_a_pdf_row_offers_markdown_text_and_stills_but_never_html() -> None:
     # No video or audio target: a PDF is not a clip.
     assert not pdf_targets & set(_available_video_outputs())
     assert not pdf_targets & set(_available_audio_outputs())
-    # The Markdown row offers every document target, and never md itself.
-    assert set(targets["md"]) == {"html", "pdf", "txt"}
+    # The Markdown row offers every document target this build can write, and
+    # never md itself. `pdf` is a print of the HTML, so it is only offered
+    # where a print engine exists.
+    expected_md = {"html", "txt"}
+    if "pdf" in _available_document_outputs():
+        expected_md.add("pdf")
+    assert set(targets["md"]) == expected_md
 
 
 def test_image_inputs_are_previewable_and_video_inputs_get_a_frame() -> None:
