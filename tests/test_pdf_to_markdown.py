@@ -258,6 +258,32 @@ def test_nesting_depth_comes_from_the_measured_indent(tmp_path: Path) -> None:
     ]
 
 
+def test_a_small_print_line_does_not_set_the_nesting_unit(tmp_path: Path) -> None:
+    """An 8pt line indented 12pt clears 1.2em for its own size but is no list.
+
+    Letting its indent be the nesting unit would measure the normal 28pt
+    first-level list indent as two units and tab-nest every first-level item.
+    """
+    runs = [
+        ("Body text for size.", 16, 72, 790),
+        ("Small print caption.", 8, 84, 760),
+        ("first item", 16, 100.4, 720),
+        ("nested item", 16, 129.2, 704),
+        ("Another body line here.", 16, 72, 660),
+    ]
+    markdown = pdf_to_markdown(write_pdf(tmp_path / "smallprint.pdf", runs))
+
+    assert markdown.splitlines() == [
+        "Body text for size.",
+        "",
+        "- Small print caption.",
+        "- first item",
+        "\t- nested item",
+        "",
+        "Another body line here.",
+    ]
+
+
 def test_a_style_change_inside_a_word_adds_no_space(tmp_path: Path) -> None:
     """A bold fragment in the middle of a word is one word, not three.
 

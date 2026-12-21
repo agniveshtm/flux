@@ -459,7 +459,7 @@ def _page_to_markdown(page: object) -> str:
     # Chromium's list padding is a fixed pixel width, so the em step shrinks as
     # the font grows.
     indents = [
-        line[5] - margin
+        (line[1], line[5] - margin)
         for line in visible
         if not line[2]
         and line[1] > 0
@@ -467,7 +467,13 @@ def _page_to_markdown(page: object) -> str:
         and not _list_marker(line[0])
         and line[5] - margin >= line[1] * 1.2
     ]
-    first_level = min(indents) if indents else 0.0
+    # The unit comes from body-sized lines where there are any: a small-print
+    # line (an 8pt caption indented 12pt) clears the 1.2em bar for its own size
+    # but is far from a list indent, and letting it set the unit would read a
+    # normal 28pt list indent as the second level.
+    body_sized = [indent for size, indent in indents if abs(size - body) < 0.5]
+    units = body_sized or [indent for _size, indent in indents]
+    first_level = min(units) if units else 0.0
 
     def flush_paragraph() -> None:
         if paragraph:
