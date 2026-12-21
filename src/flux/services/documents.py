@@ -468,12 +468,16 @@ def _page_to_markdown(page: object) -> str:
         and line[5] - margin >= line[1] * 1.2
     ]
     # The unit comes from body-sized lines where there are any: a small-print
-    # line (an 8pt caption indented 12pt) clears the 1.2em bar for its own size
-    # but is far from a list indent, and letting it set the unit would read a
-    # normal 28pt list indent as the second level.
+    # line indented 20pt still clears an indented-line bar but is no list step,
+    # and letting it set the unit would read a normal 28pt list indent as the
+    # second level.
     body_sized = [indent for size, indent in indents if abs(size - body) < 0.5]
     units = body_sized or [indent for _size, indent in indents]
     first_level = min(units) if units else 0.0
+    # A list item has to sit at least half a nesting step in. An 8pt caption
+    # indented 12pt is indented for its own size (1.2em = 9.6pt) but is nowhere
+    # near a list's step, so the step keeps small print as prose.
+    item_indent = max(first_level * 0.5, 0.0)
 
     def flush_paragraph() -> None:
         if paragraph:
@@ -522,9 +526,10 @@ def _page_to_markdown(page: object) -> str:
         if not marker and not mono_line and size > 0:
             # No marker in the text layer (Chromium draws `•` through CSS
             # ::marker), so the hanging indent is what says "list item". One em
-            # of indent is the threshold; deeper indents nest.
+            # of its own size, and at least half a nesting step, is the
+            # threshold; deeper indents nest.
             indent = left - margin
-            if indent >= size * 1.2:
+            if indent >= max(size * 1.2, item_indent):
                 depth = max(1, int(round(indent / first_level))) if first_level else 1
                 marker = "\t" * (depth - 1) + f"- {text}"
         if marker:

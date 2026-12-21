@@ -258,11 +258,12 @@ def test_nesting_depth_comes_from_the_measured_indent(tmp_path: Path) -> None:
     ]
 
 
-def test_a_small_print_line_does_not_set_the_nesting_unit(tmp_path: Path) -> None:
-    """An 8pt line indented 12pt clears 1.2em for its own size but is no list.
+def test_a_small_print_line_stays_prose_and_sets_no_unit(tmp_path: Path) -> None:
+    """An 8pt caption indented 12pt clears 1.2em of its own size but is no list.
 
-    Letting its indent be the nesting unit would measure the normal 28pt
-    first-level list indent as two units and tab-nest every first-level item.
+    Twelve points is nowhere near a list's nesting step, so the line must stay a
+    paragraph - and it must not become the unit either, or the normal 28pt
+    first-level list indent would measure as two units and tab-nest.
     """
     runs = [
         ("Body text for size.", 16, 72, 790),
@@ -276,7 +277,35 @@ def test_a_small_print_line_does_not_set_the_nesting_unit(tmp_path: Path) -> Non
     assert markdown.splitlines() == [
         "Body text for size.",
         "",
-        "- Small print caption.",
+        "Small print caption.",
+        "",
+        "- first item",
+        "\t- nested item",
+        "",
+        "Another body line here.",
+    ]
+
+
+def test_a_small_print_item_does_not_set_the_nesting_unit(tmp_path: Path) -> None:
+    """An indented 8pt line that does clear the step is still not the unit.
+
+    At 20pt in it is a list item by the step rule, but the unit belongs to the
+    body-sized list: without that, the nested 16pt item measures 57pt against a
+    20pt unit and comes back three levels deep.
+    """
+    runs = [
+        ("Body text for size.", 16, 72, 790),
+        ("Small print indented 20.", 8, 92, 760),
+        ("first item", 16, 100.4, 720),
+        ("nested item", 16, 129.2, 704),
+        ("Another body line here.", 16, 72, 660),
+    ]
+    markdown = pdf_to_markdown(write_pdf(tmp_path / "smallprint2.pdf", runs))
+
+    assert markdown.splitlines() == [
+        "Body text for size.",
+        "",
+        "- Small print indented 20.",
         "- first item",
         "\t- nested item",
         "",
