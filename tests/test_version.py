@@ -9,7 +9,8 @@ else derives from it:
   an in-place onedir upgrade leaves the old version-named
   `flux-<old>.dist-info` beside the new metadata and `importlib.metadata`
   returns the alphabetically first (oldest) one, which is how a 0.7.0
-  install kept reporting 0.6.0. See `test_version_ignores_stale_metadata`.
+  install kept reporting 0.6.0. See
+  `test_version_ignores_stale_metadata_from_an_in_place_upgrade`.
 * the installer takes `/DMyAppVersion` from the release tag, which the release
   workflow already checks against pyproject.toml.
 * the release tag itself is verified by the workflow, and the built exe's
@@ -156,5 +157,6 @@ def test_spec_ships_the_fallback_inputs() -> None:
         "flux.spec does not copy the flux distribution metadata into the bundle"
     )
     assert '("pyproject.toml", ".")' in source, (
-        "flux.spec does not bundle pyproject.toml as the version fallback"
+        "flux.spec does not bundle pyproject.toml as the frozen build's "
+        "primary version source"
     )
