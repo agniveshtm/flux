@@ -597,6 +597,10 @@
 
 ## 2026-12-23 — One input writes many outputs; HTML reads back; DOCX stays a survey
 
+_Superseded in part by the entry below: DOCX input shipped via mammoth the same
+day, so "DOCX is surveyed, not implemented" and "why DOCX stays a survey" are
+now the survey half only. Everything else in this entry stands._
+
 - **Decision:** `ConversionResult.outputs` becomes `(input, outputs)` — one entry
   per input, holding every file it wrote — with `output_paths` derived from it,
   and the bridge/row UI carry the same grouping. A multi-page PDF becomes **one

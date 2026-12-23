@@ -349,12 +349,13 @@ Rules this pipeline has to keep:
   pinned by tests.
 - **One writer per output format — so the family splits by output, not input.**
   `ConverterRegistry.register()` raises on a duplicate format, and `txt` and
-  `md` each have two legitimate producers: the Markdown walk / HTML reader on
-  one side, PDF text extraction and HTML conversion on the other. Hence
-  `MarkdownConverter` (md → html, pdf), `PlainTextConverter` (md, pdf → txt) and
-  `ToMarkdownConverter` (pdf, html → md). The user-facing matrix is unchanged,
-  and the alternative — per-pair routing in the registry — would change the
-  matrix rule for image, video and audio too (DECISIONS 2026-12-12).
+  `md` each have two legitimate producers: the Markdown walk / HTML and DOCX
+  readers on one side, PDF text extraction and HTML/DOCX conversion on the
+  other. Hence `MarkdownConverter` (md → html, pdf), `PlainTextConverter` (md,
+  pdf → txt) and `ToMarkdownConverter` (pdf, html, docx → md). The user-facing
+  matrix is unchanged, and the alternative — per-pair routing in the registry —
+  would change the matrix rule for image, video and audio too (DECISIONS
+  2026-12-12).
 - **PDF → image is an extra input, not a second writer.** The image converter
   declares `pdf` the way it already declares `VIDEO_INPUT_FORMATS`: it
   rasterises every page and runs the ordinary Pillow path, so quality,
@@ -389,9 +390,9 @@ Rules this pipeline has to keep:
   the HTML handed over, the print stylesheet's rules, failure handling, and the
   capability gate.
 - **`md` is written by one converter and offered to none.** `ToMarkdownConverter`
-  writes Markdown from a PDF or HTML; a `.md` row never lists it back (a file
-  is never a target of itself), and `MarkdownConverter` writes `pdf` as the
-  print of its own HTML.
+  writes Markdown from a PDF, HTML or DOCX; a `.md` row never lists it back (a
+  file is never a target of itself), and `MarkdownConverter` writes `pdf` as
+  the print of its own HTML.
 - **Raw HTML is escaped.** `mistune` passes `<script>` through by default, and
   the app rendering a converted document in its own webview would be script
   execution with `FluxAPI` bound. Converted documents are files on disk, never
@@ -402,8 +403,12 @@ Rules this pipeline has to keep:
   set from the registered converters' `kind` (plus each converter's
   `also_video_outputs`), so a fourth ring is a registration side effect rather
   than a literal to edit.
-- **Capability gating is the same gate.** No `pypdfium2`/`mistune`/`markdownify`/
-  `mammoth`, no document formats, and the app is what it was before the phase.
+- **Capability gating is per library, not all-or-nothing.** Each converter
+  gates the formats *it* serves on its own libraries — `mistune` for the
+  Markdown renderer, `pypdfium2` for PDF, `markdownify` for HTML, `mammoth`
+  and `markdownify` for DOCX — so a build missing one keeps the rows the others
+  serve, and a build with none registers nothing and is the app it was before
+  the phase.
 
 ### Runtime dependencies
 
