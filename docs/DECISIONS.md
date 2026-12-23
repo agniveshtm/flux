@@ -595,5 +595,79 @@
   preserve leading spaces. **The real print needs one manual desktop run** -
   it is an unchecked acceptance criterion, not a claim.
 
+## 2026-12-23 — One input writes many outputs; HTML reads back; DOCX stays a survey
+
+_Superseded in part by the entry below: DOCX input shipped via mammoth the same
+day, so "DOCX is surveyed, not implemented" and "why DOCX stays a survey" are
+now the survey half only. Everything else in this entry stands._
+
+- **Decision:** `ConversionResult.outputs` becomes `(input, outputs)` — one entry
+  per input, holding every file it wrote — with `output_paths` derived from it,
+  and the bridge/row UI carry the same grouping. A multi-page PDF becomes **one
+  image per page**, named `report-page-1.png`, `report-page-2.png` …, with a
+  one-page PDF keeping its plain `report.png`. HTML and HTM become document
+  inputs read back to Markdown with `markdownify`, through the same
+  md-writing converter, renamed `ToMarkdownConverter` because its inputs are no
+  longer PDF-only. DOCX is **surveyed, not implemented**.
+- **Alternatives:** keeping one `(input, output)` pair and adding a side-channel
+  list (exactly the "smuggling a list into `outputs`" the 2026-12-12 decision
+  refused); a page-number option that still writes one file per input; adding
+  DOCX input in the same subphase; a hand-rolled OOXML reader/writer.
+- **Why one-to-many is the contract change, once:** the `(input, output)` pair
+  existed to put results back on the right row, and the row only needs the
+  *input* key — so the value beside it becomes a list instead of a second
+  channel. Video, audio and the single-output document converters report a
+  one-element list; the image converter is the first writer that reports
+  several. Pages are rendered and encoded one at a time, so a long PDF holds
+  one page's pixels, and a failure on a later page unlinks the earlier pages —
+  a failed row still leaves nothing behind (revises 2026-12-12's "first page
+  only").
+- **Why `markdownify`:** 0.09 MB MIT plus BeautifulSoup (0.39 MB) and soupsieve
+  (0.22 MB) — the probe round-tripped the rendered `tables.md` corpus to a pipe
+  table intact, and the conversion reads only `<body>` (the head is title and
+  CSS, not content) with a five-line converter for task-list checkboxes. The
+  derived matrix gives `.html`/`.htm` rows `md` and nothing else.
+- **Why DOCX stays a survey:** measured on this machine — mammoth 0.15 MB +
+  cobble 0.01 MB (BSD-2, pure Python, no hook needed) reads DOCX into HTML that
+  markdownify turns into headings, emphasis and bullets; docx2txt (~0.02 MB)
+  reads flat text; **python-docx costs 1.47 MB + lxml 8.67 MB = 10.14 MB**, the
+  only candidate that reads structure or writes a `.docx` (hooks-contrib ships
+  `hook-lxml.py` and `hook-docx.py`). `md → docx` is the next document
+  decision, not a free addition.
+- **Consequence:** `markdownify` joins the runtime dependencies (the document
+  family's third library, gated like the others with an in-function literal
+  import); `PdfConverter` is now `ToMarkdownConverter`; the bridge sends
+  `outputs: [{input, outputs: [...]}]` and a finished row lists every file it
+  wrote; `scripts/ui/check-outputs.js` is the eighth UI check; the PRD's
+  "first page only" limit is gone in the same change that made it untrue. The
+  surveyed DOCX numbers live in the PRD Phase 3.3 section and
+  `research/phase3-documents/REPORT-docx.md`.
+
+## 2026-12-23 — DOCX input ships via mammoth; DOCX output stays declined
+
+- **Decision:** `docx` joins the inputs that convert back to Markdown — a
+  `.docx` row offers `md` and nothing else — read by **mammoth 0.15 MB + cobble
+  0.01 MB** (BSD-2, pure Python, no packaging hook) into semantic HTML, then
+  through the same markdownify pipeline the HTML input already ships. DOCX
+  output (`md → docx`) is declined: it is the only conversion that needs
+  python-docx + lxml at 10.14 MB.
+- **Alternatives:** python-docx + lxml (10.14 MB) for structure reading, which
+  is the writer's price paid for a read-only job; docx2txt (~0.02 MB) for flat
+  text only; `htmldocx` on top of python-docx for output; hand-rolling OOXML.
+- **Why the cheap half of the survey:** the survey measured both halves and the
+  gap is 60x - mammoth reads headings, emphasis, bullet/numbered lists and
+  tables for 0.16 MB, while python-docx's size is almost entirely `lxml`
+  (8.67 MB) and only matters for *writing*. "The format people actually
+  receive" is a reader's problem first; taking the input half now and deferring
+  the output half keeps the installer where it is.
+- **Consequences:** the reader gate is `mammoth and markdownify`, because the
+  second half of the pipeline is markdownify's - a build missing either offers
+  no `.docx` row rather than a row that fails. A DOCX table arrives as `<td>`
+  only, so the shared HTML reader infers the header row (`table_infer_header`);
+  an HTML table with `<thead>` is unchanged. The test suite builds its DOCX
+  fixtures as hand-written zips (`tests/docx_fixture.py`) so python-docx stays
+  out of the dev dependencies too. `docx → txt` is not offered; docx2txt is the
+  surveyed route if a plain-text target is ever wanted.
+
 
 

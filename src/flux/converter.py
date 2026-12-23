@@ -10,13 +10,20 @@ from typing import Callable
 
 @dataclass
 class ConversionResult:
-    output_paths: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
-    # (input, output) pairs for the files that succeeded. output_paths alone
-    # cannot be mapped back onto the request: it is shorter than the input
-    # list whenever a file failed, so positional matching assigns one file's
-    # output to a different (often failed) row.
-    outputs: list[tuple[str, str]] = field(default_factory=list)
+    # One entry per input that produced at least one file: (input, outputs).
+    # An input can produce several files - a multi-page PDF becomes one image
+    # per page - and the entry still names the input as the caller sent it,
+    # which is what puts each output back on its own row. `output_paths` alone
+    # cannot be zipped with the request: it is shorter than the input list
+    # whenever a file failed, so positional matching assigns one file's output
+    # to a different (often failed) row.
+    outputs: list[tuple[str, list[str]]] = field(default_factory=list)
+
+    @property
+    def output_paths(self) -> list[str]:
+        """Every file the batch wrote, flat, in the order they were produced."""
+        return [path for _input, paths in self.outputs for path in paths]
 
 
 class UnsupportedFormatError(ValueError):
@@ -164,11 +171,12 @@ def convert_files(
             elif not ok:
                 raise RuntimeError(error_message or "ffmpeg failed")
             else:
-                result.output_paths.append(str(output_path))
                 # Reported against the path the caller supplied, because
                 # the frontend matches outputs to rows by string equality
                 # on the path it sent (same reason as the image converter).
-                result.outputs.append((input_path, str(output_path)))
+                # One output per input here: the converters that can write
+                # several files for one input do their own loop.
+                result.outputs.append((input_path, [str(output_path)]))
         except Exception as exc:
             # A failed file leaves two things behind: the 0-byte name
             # reserve_unique_output claimed, and any partial ffmpeg

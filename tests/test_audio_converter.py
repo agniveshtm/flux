@@ -303,7 +303,7 @@ def test_convert_writes_an_output_and_reports_progress(
     )
 
     assert not result.errors, result.errors
-    assert result.outputs == [(str(clip), str(outdir / "clip.mp3"))]
+    assert result.outputs == [(str(clip), [str(outdir / "clip.mp3")])]
     assert (outdir / "clip.mp3").read_bytes() == b"fake audio bytes"
     assert any(isinstance(current, float) for current, _ in seen)
     assert seen[-1] == (1, 1)

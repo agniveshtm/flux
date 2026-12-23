@@ -99,6 +99,15 @@ def _pdf_render_scale(page_size: tuple[float, float]) -> float:
         raise RuntimeError("this PDF has a page with no area")
     return min(_PDF_RENDER_SCALE, _PDF_RENDER_MAX_EDGE / longest)
 
+
+def _discard(paths: list[Path]) -> None:
+    """Remove every path claimed for an input that failed or was cancelled."""
+    for path in paths:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
 # Frames per second for a video -> GIF encode when the caller does not say.
 # The report's palette chain uses fps=15: smooth enough to read as motion,
 # slow enough that a clip does not explode into a multi-megabyte file.
@@ -136,8 +145,8 @@ class PillowImageConverter(BaseConverter):
         #
         # PDF joins for the same reason and by the same construction: the
         # document converter cannot write `png` (one writer per format), so a
-        # PDF's first page is rasterised here and becomes an ordinary still.
-        # Every image target then works on it, which is the whole point of
+        # PDF's pages are rasterised here and each becomes an ordinary still.
+        # Every image target then works on them, which is the whole point of
         # offering the conversion.
         formats = list(INPUT_FORMATS)
         if video_available():
@@ -194,7 +203,11 @@ class PillowImageConverter(BaseConverter):
 
             source = Path(input_path).expanduser()
             cancelled_mid_file = False
-            output_path: Path | None = None
+            # Every path this input has reserved or written. A failure or a
+            # cancel has to remove all of them: a page that made it to disk
+            # before page four failed would otherwise look like a finished
+            # result for a conversion that reported an error.
+            written: list[Path] = []
             try:
                 if not source.is_file():
                     raise FileNotFoundError(f"Input file does not exist: {source}")
@@ -205,90 +218,108 @@ class PillowImageConverter(BaseConverter):
                         f"Unsupported input format: {input_format or 'unknown'}"
                     )
 
-                # Claim the name atomically (see reserve_unique_output):
-                # exists() alone lets two concurrent jobs pick the same name
-                # and then overwrite each other's finished output.
-                output_path = reserve_unique_output(
-                    output_directory, source.stem, target, used_names
-                )
-
-                if target == "gif" and input_format in VIDEO_INPUT_FORMATS:
-                    # A clip becomes a full animation, not a still frame:
-                    # the palette chain writes every frame, so GIF is a
-                    # genuine video conversion for video inputs (and stays
-                    # Pillow's for every still input, below). Cancel behaves
-                    # like the MP4 path - the partial is removed here.
-                    was_cancelled = self._encode_animated_gif(
+                if input_format in PDF_INPUT_FORMATS:
+                    # The one conversion that writes several files for one
+                    # input, so it reserves its own names - one per page.
+                    cancelled_mid_file = self._convert_pdf_pages(
                         source,
-                        output_path,
+                        output_directory,
+                        target,
                         conversion_options,
-                        progress_cb=lambda current, _: progress_cb(
-                            index - 1 + current, total
+                        used_names,
+                        written,
+                        progress_cb=lambda fraction: progress_cb(
+                            index - 1 + fraction, total
                         ),
                         cancel_event=cancel_event,
                     )
-                    if was_cancelled:
-                        cancelled_mid_file = True
+                    if cancelled_mid_file:
+                        _discard(written)
                         result.errors.append("Conversion cancelled")
                     else:
-                        result.output_paths.append(str(output_path))
-                        result.outputs.append((input_path, str(output_path)))
+                        result.outputs.append(
+                            (input_path, [str(path) for path in written])
+                        )
                 else:
-                    # Video inputs are decoded to a one-frame PNG first, so
-                    # from here on this is an ordinary still conversion. The
-                    # temp file is removed either way, including when the
-                    # encode fails.
-                    temp_frame: Path | None = None
-                    decode_path = source
-                    if input_format in PDF_INPUT_FORMATS:
-                        temp_frame = self._rasterize_pdf(source)
-                    elif input_format in VIDEO_INPUT_FORMATS:
-                        temp_frame = self._extract_video_frame(source)
-                    if temp_frame is not None:
-                        decode_path = temp_frame
+                    # Claim the name atomically (see reserve_unique_output):
+                    # exists() alone lets two concurrent jobs pick the same name
+                    # and then overwrite each other's finished output.
+                    output_path = reserve_unique_output(
+                        output_directory, source.stem, target, used_names
+                    )
+                    written.append(output_path)
 
-                    try:
-                        with Image.open(decode_path) as image:
-                            image.load()
-                            if target == "gif" and self._is_animated(image):
-                                self._save_animated_gif(image, output_path, conversion_options)
-                            else:
-                                # Non-GIF targets keep only the first frame.
-                                # Image.load() has already collapsed the
-                                # sequence, so an animated source becomes its
-                                # poster frame - the behaviour every still
-                                # target wants, and the one Pillow's save_all
-                                # would otherwise have to be asked for.
-                                self._save(
-                                    ImageOps.exif_transpose(image),
-                                    output_path,
-                                    target,
-                                    conversion_options,
-                                )
-                    finally:
+                    if target == "gif" and input_format in VIDEO_INPUT_FORMATS:
+                        # A clip becomes a full animation, not a still frame:
+                        # the palette chain writes every frame, so GIF is a
+                        # genuine video conversion for video inputs (and stays
+                        # Pillow's for every still input, below). Cancel behaves
+                        # like the MP4 path - the partial is removed here.
+                        was_cancelled = self._encode_animated_gif(
+                            source,
+                            output_path,
+                            conversion_options,
+                            progress_cb=lambda current, _: progress_cb(
+                                index - 1 + current, total
+                            ),
+                            cancel_event=cancel_event,
+                        )
+                        if was_cancelled:
+                            cancelled_mid_file = True
+                            result.errors.append("Conversion cancelled")
+                        else:
+                            result.outputs.append(
+                                (input_path, [str(output_path)])
+                            )
+                    else:
+                        # Video inputs are decoded to a one-frame PNG first, so
+                        # from here on this is an ordinary still conversion. The
+                        # temp file is removed either way, including when the
+                        # encode fails.
+                        temp_frame: Path | None = None
+                        decode_path = source
+                        if input_format in VIDEO_INPUT_FORMATS:
+                            temp_frame = self._extract_video_frame(source)
                         if temp_frame is not None:
-                            try:
-                                temp_frame.unlink(missing_ok=True)
-                            except OSError:
-                                pass
+                            decode_path = temp_frame
 
-                    result.output_paths.append(str(output_path))
-                    # Reported against the path the caller supplied, not the
-                    # expanded one: the frontend matches outputs to rows by
-                    # string equality on the path it sent, so echoing back an
-                    # expanded "~/..." would match nothing and mark a successful
-                    # file as failed.
-                    result.outputs.append((input_path, str(output_path)))
+                        try:
+                            with Image.open(decode_path) as image:
+                                image.load()
+                                if target == "gif" and self._is_animated(image):
+                                    self._save_animated_gif(image, output_path, conversion_options)
+                                else:
+                                    # Non-GIF targets keep only the first frame.
+                                    # Image.load() has already collapsed the
+                                    # sequence, so an animated source becomes its
+                                    # poster frame - the behaviour every still
+                                    # target wants, and the one Pillow's save_all
+                                    # would otherwise have to be asked for.
+                                    self._save(
+                                        ImageOps.exif_transpose(image),
+                                        output_path,
+                                        target,
+                                        conversion_options,
+                                    )
+                        finally:
+                            if temp_frame is not None:
+                                try:
+                                    temp_frame.unlink(missing_ok=True)
+                                except OSError:
+                                    pass
+
+                        # Reported against the path the caller supplied, not the
+                        # expanded one: the frontend matches outputs to rows by
+                        # string equality on the path it sent, so echoing back an
+                        # expanded "~/..." would match nothing and mark a successful
+                        # file as failed.
+                        result.outputs.append((input_path, [str(output_path)]))
             except Exception as exc:
                 # The reservation is a 0-byte placeholder until _save writes
                 # over it; a failure between claim and encode would leave
                 # that empty file looking like an output, so it goes away
                 # with the failure (the gif path unlinks its own partial).
-                if output_path is not None:
-                    try:
-                        output_path.unlink(missing_ok=True)
-                    except OSError:
-                        pass
+                _discard(written)
                 result.errors.append(f"{source.name}: {exc}")
             finally:
                 progress_cb(index, total)
@@ -351,41 +382,66 @@ class PillowImageConverter(BaseConverter):
 
         return frame_path
 
-    @staticmethod
-    def _rasterize_pdf(source: Path) -> Path:
-        """Render a PDF's first page to a temporary PNG. Caller deletes it.
+    def _convert_pdf_pages(
+        self,
+        source: Path,
+        output_directory: Path,
+        target: str,
+        options: dict,
+        used_names: set[str],
+        written: list[Path],
+        progress_cb: Callable[[float], None],
+        cancel_event: Event,
+    ) -> bool:
+        """Render every page of a PDF to its own still. True if cancelled.
 
         PDFium is the rasteriser and Pillow stays the encoder, exactly as with a
-        video frame: the page arrives as a plain PNG and every image option -
-        quality, transparency, ICO sizes - then applies to it unchanged.
-        `scale=2` is roughly 144 DPI, sharp enough to read and small enough that
-        an A4 page is ~1200x1700 rather than a wall of pixels.
+        video frame: each page arrives as a bitmap and every image option -
+        quality, transparency, ICO sizes - then applies to it unchanged. Pages
+        are rendered and encoded one at a time, so a long document never holds
+        more than one page's pixels; every path claimed goes into ``written``
+        as it is claimed, so a failure on a later page can take the earlier
+        pages back.
 
-        Only the first page: one input row produces exactly one output, and
-        "one file per page" needs a result contract change, not a converter
-        (see the multi-page follow-up).
+        A one-page PDF keeps the plain ``name.png`` every other input gets; a
+        multi-page one numbers its files ``name-page-N.png``, which is what
+        makes the set deterministic and its order readable.
         """
         import pypdfium2 as pdfium
 
-        handle = tempfile.NamedTemporaryFile(suffix=".png", delete=False)
-        handle.close()
-        page_path = Path(handle.name)
-
+        document = pdfium.PdfDocument(str(source))
         try:
-            document = pdfium.PdfDocument(str(source))
-            try:
-                if len(document) == 0:
-                    raise RuntimeError("this PDF has no pages")
-                page = document[0]
-                bitmap = page.render(scale=_pdf_render_scale(page.get_size()))
-                bitmap.to_pil().save(page_path, format="PNG")
-            finally:
-                document.close()
-        except Exception:
-            page_path.unlink(missing_ok=True)
-            raise
-
-        return page_path
+            page_count = len(document)
+            if page_count == 0:
+                raise RuntimeError("this PDF has no pages")
+            for number in range(1, page_count + 1):
+                if cancel_event.is_set():
+                    return True
+                page = document[number - 1]
+                try:
+                    bitmap = page.render(scale=_pdf_render_scale(page.get_size()))
+                    try:
+                        # A page has no EXIF; transposing keeps the one still
+                        # pipeline for both branches of the converter.
+                        still = ImageOps.exif_transpose(bitmap.to_pil())
+                        stem = (
+                            source.stem
+                            if page_count == 1
+                            else f"{source.stem}-page-{number}"
+                        )
+                        output_path = reserve_unique_output(
+                            output_directory, stem, target, used_names
+                        )
+                        written.append(output_path)
+                        self._save(still, output_path, target, options)
+                    finally:
+                        bitmap.close()
+                finally:
+                    page.close()
+                progress_cb(number / page_count)
+            return False
+        finally:
+            document.close()
 
     @staticmethod
     def _encode_animated_gif(

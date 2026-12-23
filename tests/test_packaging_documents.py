@@ -109,7 +109,13 @@ def test_the_pdf_engine_is_imported_inside_functions_only() -> None:
         )
         # ...and it must actually import it somewhere, or the check above is
         # vacuously true and the frozen bundle silently ships no PDF engine.
-        assert "pypdfium2" in source, f"{path.name} does not reference pypdfium2"
+        # The literal statement is what is pinned: a substring test is not
+        # enough, because `find_spec("pypdfium2")` already puts the name in
+        # the file and a dynamic import would satisfy it.
+        assert re.search(r"^\s+import pypdfium2 as pdfium$", source, re.MULTILINE), (
+            f"{path.name} must import pypdfium2 with a literal in-function "
+            "statement for PyInstaller's analysis to collect the engine"
+        )
         assert "importlib.import_module" not in source, (
             f"{path.name} must not reach the PDF engine dynamically"
         )
@@ -122,4 +128,60 @@ def test_the_renderer_is_imported_inside_a_function_only() -> None:
     assert _import_lines_outside_functions(source, "mistune") == [], (
         "documents.py imports mistune outside a function; the gate must answer "
         "with find_spec so the renderer stays off the startup path"
+    )
+
+
+def test_the_html_reader_is_imported_inside_a_function_only() -> None:
+    """markdownify and its BeautifulSoup parser must be reachable by analysis.
+
+    Same rule as mistune: a literal in-function import is what lets PyInstaller
+    collect the package and its parser. The literal is asserted positively
+    because the outside-function check alone is vacuous: with no import
+    statement at all it compared an empty list to an empty list, so a
+    `__import__("markdownify")` would have passed it - verified, the test
+    stayed green with exactly that substitution - and left the frozen build
+    offering an `.html` row that cannot convert.
+    """
+    source = DOCUMENTS.read_text(encoding="utf-8")
+
+    for module in ("markdownify", "bs4"):
+        assert _import_lines_outside_functions(source, module) == [], (
+            f"documents.py imports {module} outside a function; the gate must "
+            "answer with find_spec so the reader stays off the startup path"
+        )
+    assert re.search(r"^\s+import markdownify$", source, re.MULTILINE), (
+        "documents.py must import markdownify with a literal in-function "
+        "statement for PyInstaller's analysis to collect it"
+    )
+    assert re.search(r"^\s+from bs4 import BeautifulSoup$", source, re.MULTILINE), (
+        "documents.py must import BeautifulSoup with a literal in-function "
+        "statement; markdownify's parser is collected off the back of it"
+    )
+    assert 'find_spec("markdownify")' in source, (
+        "the HTML reader's gate must probe markdownify without importing it"
+    )
+
+
+def test_the_docx_reader_is_imported_inside_a_function_only() -> None:
+    """mammoth is pure Python, so analysis is all it needs - if it can see it.
+
+    No hook is required (the survey found none), which makes the literal
+    in-function import the *only* thing that gets mammoth into the frozen
+    bundle; a dynamic import would leave the `.docx` row offered and broken.
+    The literal is asserted positively, for the same vacuity reason as the
+    HTML reader: without an import statement the outside-function check has
+    nothing to find and passes.
+    """
+    source = DOCUMENTS.read_text(encoding="utf-8")
+
+    assert _import_lines_outside_functions(source, "mammoth") == [], (
+        "documents.py imports mammoth outside a function; the gate must answer "
+        "with find_spec so the reader stays off the startup path"
+    )
+    assert re.search(r"^\s+import mammoth$", source, re.MULTILINE), (
+        "documents.py must import mammoth with a literal in-function statement "
+        "for PyInstaller's analysis to collect it"
+    )
+    assert 'find_spec("mammoth")' in source, (
+        "the DOCX reader's gate must probe mammoth without importing it"
     )

@@ -965,7 +965,7 @@ def test_convert_writes_an_output_and_reports_progress(
     )
 
     assert not result.errors, result.errors
-    assert result.outputs == [(str(clip), str(outdir / "clip.mp4"))]
+    assert result.outputs == [(str(clip), [str(outdir / "clip.mp4")])]
     assert (outdir / "clip.mp4").is_file()
 
     # Ticks inside the file are fractional, the file boundary is integral,
@@ -1238,7 +1238,7 @@ def test_each_container_builds_its_own_command(
     )
 
     assert not result.errors, result.errors
-    assert result.outputs == [(str(clip), str(outdir / f"clip.{target}"))]
+    assert result.outputs == [(str(clip), [str(outdir / f"clip.{target}")])]
     argv = argv_file.read_text(encoding="utf-8").splitlines()
 
     assert argv[argv.index("-c:v") + 1] == video_encoder
@@ -1407,7 +1407,7 @@ def test_gif_input_converts_to_mp4_through_the_shared_pump(
     result = _convert(FFmpegVideoConverter(), [str(gif)], outdir)
 
     assert not result.errors, result.errors
-    assert result.outputs == [(str(gif), str(outdir / "anim.mp4"))]
+    assert result.outputs == [(str(gif), [str(outdir / "anim.mp4")])]
     assert (outdir / "anim.mp4").is_file()
 
 

@@ -190,6 +190,16 @@ window.Flux.FileRow = {
       if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
       return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
     },
+    // Every file this row wrote, in order: one entry per page for a multi-page
+    // PDF, one entry for everything else.
+    outputPaths() {
+      return Array.isArray(this.file.outputPaths) ? this.file.outputPaths : [];
+    },
+    outputNames() {
+      return this.outputPaths.map(
+        (path) => String(path).split(/[/\\]/).pop() || String(path)
+      );
+    },
   },
   template: `
     <tr class="border-b border-line hover:bg-surface-2 transition-colors duration-150">
@@ -264,6 +274,17 @@ window.Flux.FileRow = {
             <p v-if="file.error" class="text-xs text-accent mt-1 truncate" :title="file.error">
               {{ file.error }}
             </p>
+            <!-- What a finished row wrote. A multi-page PDF becomes one image
+                 per page, so the row lists every file rather than a single
+                 path; the full path is in the tooltip. -->
+            <ul v-if="outputNames.length" class="row-outputs mt-1 space-y-0.5 text-xs text-muted">
+              <li
+                v-for="(name, i) in outputNames"
+                :key="outputPaths[i]"
+                class="truncate"
+                :title="outputPaths[i]"
+              >{{ name }}</li>
+            </ul>
           </div>
         </div>
       </td>

@@ -660,7 +660,7 @@ def test_outputs_report_the_caller_supplied_path(
 
     assert not result.errors, result.errors
     assert result.outputs[0][0] == "~/in.png"
-    assert Path(result.outputs[0][1]).is_file()
+    assert Path(result.outputs[0][1][0]).is_file()
 
 
 def test_unknown_output_format_is_rejected(
@@ -671,15 +671,16 @@ def test_unknown_output_format_is_rejected(
     with pytest.raises(UnsupportedFormatError):
         _convert(converter, source, tmp_path, "tiff")
 
-def test_a_pdfs_first_page_converts_to_an_image(
+def test_a_pdf_page_converts_to_an_image(
     tmp_path: Path, converter: PillowImageConverter
 ) -> None:
-    """A PDF's first page is rasterised, then travels the ordinary pipeline.
+    """A PDF's page is rasterised, then travels the ordinary pipeline.
 
     The document converter cannot write `png` (one writer per format), so the
     image converter declares `pdf` as an input the same way it already declares
     video containers - and every image option then applies to the page exactly
-    as it does to a photo. First page only: one input row produces one output.
+    as it does to a photo. A one-page PDF keeps the plain name every other input
+    gets.
     """
     source = write_pdf(
         tmp_path / "page.pdf",
@@ -699,6 +700,35 @@ def test_a_pdfs_first_page_converts_to_an_image(
         assert image.convert("L").getextrema()[0] < 250, "the page rendered blank"
 
 
+def test_a_multi_page_pdf_writes_one_image_per_page(
+    tmp_path: Path, converter: PillowImageConverter
+) -> None:
+    """One input row, one file per page, named in page order."""
+    source = write_pdf(
+        tmp_path / "report.pdf",
+        pages=[
+            [("Page one", 20, 72, 760)],
+            [("Page two", 20, 72, 760)],
+            [("Page three", 20, 72, 760)],
+        ],
+    )
+
+    result = converter.convert(
+        [str(source)], str(tmp_path), "png", {}, lambda a, b: None, Event()
+    )
+
+    assert not result.errors, result.errors
+    names = [Path(path).name for path in result.output_paths]
+    assert names == ["report-page-1.png", "report-page-2.png", "report-page-3.png"]
+    # Every page belongs to the single input row.
+    assert result.outputs == [
+        (str(source), [str(tmp_path / name) for name in names])
+    ]
+    for path in result.output_paths:
+        with Image.open(path) as image:
+            assert image.width > 1000 and image.height > 1400
+
+
 def test_a_broken_pdf_reports_rather_than_writing_an_output(
     tmp_path: Path, converter: PillowImageConverter
 ) -> None:
@@ -711,6 +741,63 @@ def test_a_broken_pdf_reports_rather_than_writing_an_output(
 
     assert result.errors
     assert not result.output_paths
+
+
+def test_a_multi_page_pdf_batch_maps_each_row(
+    tmp_path: Path, converter: PillowImageConverter
+) -> None:
+    """A good multi-page PDF and a broken one in one batch.
+
+    The good input reports one entry holding every page; the broken one reports
+    an error and no entry at all, so the frontend can put both results back on
+    the rows they came from.
+    """
+    good = write_pdf(
+        tmp_path / "good.pdf",
+        pages=[[("One", 20, 72, 760)], [("Two", 20, 72, 760)]],
+    )
+    broken = tmp_path / "broken.pdf"
+    broken.write_bytes(b"not a pdf at all")
+
+    result = converter.convert(
+        [str(good), str(broken)], str(tmp_path), "png", {}, lambda a, b: None, Event()
+    )
+
+    assert [entry[0] for entry in result.outputs] == [str(good)]
+    names = [Path(path).name for path in result.outputs[0][1]]
+    assert names == ["good-page-1.png", "good-page-2.png"]
+    assert len(result.output_paths) == 2
+    assert result.errors and "broken.pdf" in result.errors[0]
+
+
+def test_a_page_failure_takes_the_earlier_pages_back(
+    tmp_path: Path,
+    converter: PillowImageConverter,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failure on page two must not leave page one looking like a result."""
+    source = write_pdf(
+        tmp_path / "report.pdf",
+        pages=[[("One", 20, 72, 760)], [("Two", 20, 72, 760)]],
+    )
+    real_save = converter._save
+    calls = {"count": 0}
+
+    def fail_on_second(image, path, target, options):
+        calls["count"] += 1
+        if calls["count"] == 2:
+            raise RuntimeError("disk on fire")
+        return real_save(image, path, target, options)
+
+    monkeypatch.setattr(converter, "_save", fail_on_second)
+
+    result = converter.convert(
+        [str(source)], str(tmp_path), "png", {}, lambda a, b: None, Event()
+    )
+
+    assert result.errors and "disk on fire" in result.errors[0]
+    assert result.output_paths == []
+    assert [path.name for path in tmp_path.iterdir()] == ["report.pdf"]
 
 def test_an_oversized_page_is_clamped_instead_of_allocated(
     tmp_path: Path, converter: PillowImageConverter

@@ -996,21 +996,23 @@ const App = {
       progressTimers.value.set(jobId, timer);
     }
 
-    // Match each output back to the row that produced it. `outputs` carries the
-    // input path alongside the output; `outputPaths` alone cannot be zipped with
-    // the rows, because it is shorter than the request whenever a file failed -
-    // positional matching then shows a successful file's path on the row that
-    // failed and leaves the real success with no path at all.
+    // Match each input's outputs back to the row that produced them. `outputs`
+    // carries the input path alongside its output list; `outputPaths` alone
+    // cannot be zipped with the rows, because it is shorter than the request
+    // whenever a file failed - positional matching then shows a successful
+    // file's path on the row that failed and leaves the real success with no
+    // path at all. One input can write several files (a multi-page PDF is one
+    // image per page), so a row keeps the whole list.
     function applyOutputs(rows, progress) {
       const outputs = Array.isArray(progress.outputs) ? progress.outputs : null;
       // Indices already paired with an earlier row. A batch may contain the
       // same input twice (the same file added twice), and the converter then
-      // writes two outputs - both reported with the identical input key.
-      // Matching by key alone would give both rows the first output and lose
+      // writes two conversions - both reported with the identical input key.
+      // Matching by key alone would give both rows the first entry and lose
       // the second; consuming entries in request order pairs them 1:1.
       const claimed = new Set();
       rows.forEach((file, idx) => {
-        let outputPath;
+        let outputPaths = [];
         if (outputs) {
           // Same key the converter reports: the input path, or the filename for
           // browser-dev rows that have none.
@@ -1027,13 +1029,15 @@ const App = {
             return;
           }
           claimed.add(index);
-          outputPath = outputs[index].output;
+          const paths = outputs[index].outputs;
+          outputPaths = Array.isArray(paths) ? paths.filter((p) => typeof p === 'string') : [];
         } else {
-          outputPath = (progress.outputPaths || [])[idx];
+          const single = (progress.outputPaths || [])[idx];
+          outputPaths = single ? [single] : [];
         }
         file.status = 'done';
         file.progress = 100;
-        file.outputPath = outputPath;
+        file.outputPaths = outputPaths;
       });
     }
 
