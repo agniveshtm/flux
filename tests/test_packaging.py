@@ -142,6 +142,28 @@ def test_installer_ships_ffmpeg_beside_flux() -> None:
     assert "ignoreversion" in sidecar[0].get("Flags", "")
 
 
+def test_installer_deletes_the_previous_payload_before_copying() -> None:
+    """An in-place upgrade must not leave the old build's files behind.
+
+    Inno overwrites same-named files but never deletes ones the new build no
+    longer ships, so the previous ``_internal`` payload survived every
+    upgrade - including the old version-named ``flux-<ver>.dist-info`` whose
+    presence made ``importlib.metadata`` return the old version and a
+    0.7.0 install report 0.6.0. The [InstallDelete] row removes the payload
+    before [Files] copies the new one; nothing user-owned lives under there.
+    """
+    source = ISS.read_text(encoding="utf-8")
+    match = re.search(r"(?ms)^\[InstallDelete\]\s*$(.*?)(?=^\[|\Z)", source)
+    assert match, "[InstallDelete] section not found in installer/flux.iss"
+    body = "\n".join(
+        line for line in match.group(1).splitlines() if not line.strip().startswith(";")
+    )
+    assert "filesandordirs" in body, "[InstallDelete] does not remove directories"
+    assert r"{app}\_internal" in body, (
+        "[InstallDelete] does not remove the previous onedir payload"
+    )
+
+
 def test_installer_shows_the_project_licence() -> None:
     """The setup must not install code without naming a licence.
 

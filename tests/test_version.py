@@ -3,9 +3,13 @@
 `uv version --bump` rewrites pyproject.toml and uv.lock together. Everything
 else derives from it:
 
-* `flux.__version__` reads the installed distribution's metadata, falling back
-  to pyproject.toml — so this test exercises the derivation rather than a
-  second literal.
+* `flux.__version__` reads the pyproject.toml beside the package first and
+  the installed distribution's metadata only as a fallback — so this test
+  exercises the derivation rather than a second literal. The order matters:
+  an in-place onedir upgrade leaves the old version-named
+  `flux-<old>.dist-info` beside the new metadata and `importlib.metadata`
+  returns the alphabetically first (oldest) one, which is how a 0.7.0
+  install kept reporting 0.6.0. See `test_version_ignores_stale_metadata`.
 * the installer takes `/DMyAppVersion` from the release tag, which the release
   workflow already checks against pyproject.toml.
 * the release tag itself is verified by the workflow, and the built exe's
@@ -22,6 +26,8 @@ from __future__ import annotations
 import functools
 import re
 from pathlib import Path
+
+import pytest
 
 import flux
 
@@ -63,8 +69,9 @@ def test_init_declares_no_literal_version() -> None:
 
     A literal here is exactly the second source of truth this change removes,
     and it fails silently in the one place nobody looks at a bump. The
-    derivation is metadata first (present in a venv and in the frozen build,
-    where flux.spec collects it) with pyproject.toml as the fallback.
+    derivation reads the pyproject.toml beside the package first (a venv
+    checkout and the frozen build, where flux.spec bundles it) with the
+    distribution metadata as the fallback.
     """
     source = _init_source()
     assert not re.search(r'^__version__\s*=\s*"', source, re.MULTILINE), (
@@ -73,6 +80,45 @@ def test_init_declares_no_literal_version() -> None:
     )
     assert "importlib.metadata" in source
     assert "_pinned_version" in source
+
+
+def test_version_ignores_stale_metadata_from_an_in_place_upgrade(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Regression: a 0.6.0 -> 0.7.0 upgrade kept reporting 0.6.0.
+
+    An onedir Inno upgrade copies ``flux-0.7.0.dist-info`` beside the
+    leftover ``flux-0.6.0.dist-info`` (overwrites never delete renamed
+    files), and ``importlib.metadata`` returns the alphabetically first
+    distribution - the old version. With the metadata answering stale, the
+    resolved version must still be the pin, because the single-name
+    pyproject.toml is read first and is overwritten in place on upgrade.
+    """
+    monkeypatch.setattr("importlib.metadata.version", lambda name: "0.6.0")
+
+    assert flux._pinned_version() == _pyproject_version()
+
+
+def test_frozen_layout_probes_the_meipass_pyproject(tmp_path: Path) -> None:
+    """Frozen modules sit one level shallower than a source checkout.
+
+    ``<_MEIPASS>/flux/__init__.py`` puts the bundled pin at ``parents[1]``;
+    the source layout's ``parents[2]`` would miss it (that miss is why the
+    fallback never saved the 0.7.0 upgrade). Simulate the upgraded install
+    tree - both dist-infos present, one bundled pyproject.toml - and pin
+    both the candidate order and the value it resolves to.
+    """
+    meipass = tmp_path / "_internal"
+    init = meipass / "flux" / "__init__.py"
+    (meipass / "flux").mkdir(parents=True)
+    (meipass / "flux-0.6.0.dist-info").mkdir()
+    (meipass / "flux-0.7.0.dist-info").mkdir()
+    (meipass / "pyproject.toml").write_text('version = "0.7.0"\n', encoding="utf-8")
+
+    candidates = flux._pyproject_candidates(init)
+
+    assert candidates[0] == (meipass / "pyproject.toml").resolve()
+    assert flux._version_from_pyproject(candidates) == "0.7.0"
 
 
 def test_installer_has_no_fallback_version() -> None:
@@ -99,10 +145,11 @@ def test_installer_has_no_fallback_version() -> None:
 def test_spec_ships_the_fallback_inputs() -> None:
     """The frozen build must be able to resolve the version without a literal.
 
-    copy_metadata("flux") puts the distribution's metadata in the bundle, which
-    importlib.metadata reads in a frozen run the same way it reads it in a venv;
-    pyproject.toml is bundled as the fallback for a build made before that
-    collection existed. Dropping either reintroduces the need for a literal pin.
+    pyproject.toml is bundled at the bundle root and read first in a frozen
+    run (one filename, overwritten in place on upgrade, so a stale sibling
+    dist-info cannot shadow it); copy_metadata("flux") puts the distribution
+    metadata in the bundle as the fallback. Dropping either reintroduces the
+    need for a literal pin - or the stale-metadata failure above.
     """
     source = SPEC.read_text(encoding="utf-8")
     assert 'copy_metadata("flux")' in source, (
