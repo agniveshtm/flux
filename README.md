@@ -5,6 +5,10 @@
   </picture>
 </div>
 
+## Promo
+
+https://github.com/user-attachments/assets/f1d97c9c-2196-4789-9b38-408d0b334726
+
 ## Features
 
 - 🖼️ **Drag & drop or pick** — drop images onto the window or use **Select files**; dropped files keep their real paths (a Python-side drop listener delivers them over the bridge).
