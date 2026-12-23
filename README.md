@@ -13,10 +13,12 @@ https://github.com/user-attachments/assets/f1d97c9c-2196-4789-9b38-408d0b334726
 
 - 🖼️ **Drag & drop or pick** — drop images onto the window or use **Select files**; dropped files keep their real paths (a Python-side drop listener delivers them over the bridge).
 - 🔁 **Batch conversion** — queue as many files as you like and hit **Convert all**; files are grouped by target format and each row finishes with its own status.
-- 🎛️ **Per-file format picker** — switch any row between JPG, PNG, WebP, ICO, AVIF and GIF in both directions; a sensible target is preselected based on the input format.
-- 🎚️ **Conversion options** — a quality slider for lossy targets (JPG, WebP, AVIF) and a dithering toggle for GIF, shown only when the selected targets actually use them.
+- 🎛️ **Per-file format picker** — every row offers the targets its input can actually reach: image formats in both directions, video/audio targets for clips, and the document targets (Markdown → HTML/TXT/PDF; PDF, HTML and DOCX → Markdown); a sensible target is preselected based on the input format.
+- 🎚️ **Conversion options** — a quality slider for lossy targets (JPG, WebP, AVIF), a dithering toggle for GIF and a codec picker for video containers, shown only when the selected targets actually use them.
 - 🖼️ **ICO at every size** — one `.ico` with 16/32/48/256px frames at once, square-padded with real transparency.
 - 🎞️ **Animation survives** — an animated source keeps every frame, its per-frame duration and its disposal methods when written to GIF.
+- 🎬 **Video and audio** — transcode clips to MP4, WebM, MKV, MOV or AVI, pull a still frame or an animated GIF, and extract MP3, WAV, AIFF or Opus; capability-gated on the bundled ffmpeg sidecar.
+- 📄 **Documents** — Markdown renders to a standalone HTML page, plain text or a printed PDF; PDF, HTML and DOCX read back to Markdown (PDF to plain text as well); a multi-page PDF becomes one image per page, listed on its row.
 - 🌈 **Colour profiles kept** — AVIF output carries the source's ICC/XMP instead of being silently reinterpreted as sRGB.
 - 👁️ **Previews** — every row shows a thumbnail; click it for a fullscreen preview modal with an alpha checkerboard backdrop.
 - 📊 **Live progress** — per-row progress bars stream from Python as `flux-progress` events, so conversions never freeze the UI.
@@ -25,7 +27,7 @@ https://github.com/user-attachments/assets/f1d97c9c-2196-4789-9b38-408d0b334726
 - 🌗 **System / light / dark theme** — System follows the OS live; Light and Dark are explicit picks the app remembers. Reachable from the header switcher and from Settings.
 - 🔔 **In-app updates** — a bell in the header shows a yellow badge when a newer GitHub release exists; download it with live progress and speed, then restart straight into the new version.
 - 🔒 **Offline-first** — Vue, Tailwind and the Inter font are vendored/committed; there is no CDN and no runtime network call except the update check.
-- 🧩 **Extensible converters** — every format family plugs into a single `BaseConverter` interface (images today).
+- 🧩 **Extensible converters** — every format family plugs into a single `BaseConverter` interface (images, video/audio and documents today).
 
 > **Network note:** Flux has no background network traffic — the only requests it ever makes are the once-per-launch GitHub release check (silent when it fails) and the download of an update you explicitly start. Everything else, including all conversions, runs locally.
 
@@ -48,6 +50,8 @@ flux/
 │       ├── check-picker.js       # row picker's popover: open, pick, Escape, focus
 │       ├── check-codec.js        # codec pills: appearance rules, order, intersection
 │       ├── check-settings.js     # gear, focus trap, Escape, folder relocation
+│       ├── check-theme.js        # theme switcher, system preference, reload persistence
+│       ├── check-outputs.js      # a finished row lists every file it wrote
 │       ├── check-app.js          # the shipped frontend mounts clean, over file://
 │       └── measure.js            # prints the rendered geometry
 ├── docs/
@@ -57,13 +61,19 @@ flux/
 │   └── timeline.md               # Build log
 ├── src/
 │   └── flux/
-│       ├── __init__.py           # __version__ - the runtime version source
+│       ├── __init__.py           # __version__ - derived from the single pin (pyproject.toml)
 │       ├── main.py               # Entry point: pywebview window, --version / --help
 │       ├── window.py             # FluxAPI - the JS ↔ Python bridge (and updater entry points)
 │       ├── converter.py          # BaseConverter ABC, registry, format normalization
 │       ├── services/
-│       │   ├── image_converter.py  # PillowImageConverter (JPG/PNG/WebP/ICO/AVIF/GIF)
-│       │   └── updater.py          # GitHub release check + installer download
+│       │   ├── image_converter.py     # PillowImageConverter (images; PDF pages and video frames)
+│       │   ├── video_converter.py     # FFmpegVideoConverter (video containers, stills, GIF)
+│       │   ├── audio_converter.py     # FFmpegAudioConverter (MP3/WAV/AIFF/Opus)
+│       │   ├── ffmpeg.py              # ffmpeg discovery, probing, codecs, process handling
+│       │   ├── documents.py           # gates, renderers and readers for Markdown/PDF/HTML/DOCX
+│       │   ├── documents_converter.py # MarkdownConverter, PlainTextConverter, ToMarkdownConverter
+│       │   ├── pdf_print.py           # HTML → PDF through WebView2's PrintToPdfAsync
+│       │   └── updater.py             # GitHub release check + installer download
 │       ├── assets/               # Logos, favicons, app icon
 │       └── frontend/             # Vue 3 + Tailwind (vendored, no bundler)
 │           ├── index.html
@@ -72,7 +82,7 @@ flux/
 │           ├── composables/      # useFlux (bridge calls), useTheme
 │           ├── assets/           # input.css (source) + app.css (compiled, committed)
 │           └── vendor/           # vue.global.prod.js
-├── tests/                        # pytest suite (version sync + updater primitives)
+├── tests/                        # pytest suite (converters, matrix parity, packaging pins, updater)
 ├── flux.spec                     # PyInstaller spec → dist/flux/flux.exe (onedir)
 ├── pyproject.toml                # Metadata, deps, uv_build backend
 └── uv.lock                       # Locked dependency graph
@@ -124,7 +134,9 @@ flux/
 | -------------- | -------------------------------------------------------------------------- |
 | Shell          | [pywebview](https://pywebview.flowrl.com/) (WebView2 on Windows)            |
 | Backend        | Python 3.12                                                                 |
-| Image engine   | [Pillow](https://python-pillow.org/)                                        |
+| Image engine   | [Pillow](https://python-pillow.org/) (+ pillow-heif for HEIC)               |
+| Video/audio engine | ffmpeg sidecar (`vendor/ffmpeg.exe`), GPLv3, invoked as a child process and capability-gated |
+| Document engines | mistune (Markdown), pypdfium2 (PDF), markdownify + BeautifulSoup (HTML), mammoth (DOCX) and WebView2's own printer for md → PDF |
 | Frontend       | [Vue 3](https://vuejs.org/) global build, vendored — no bundler, no build step |
 | Styling        | [Tailwind CSS](https://tailwindcss.com/) v3, compiled via the standalone CLI (`app.css` committed) |
 | Theming        | CSS variables + `dark` class, OS detection, `localStorage` persistence       |
@@ -166,7 +178,7 @@ Launch the app (no flags) to get the window — a 900×600 resizable frame, mini
 Example:
 
 ```bash
-flux --version     # flux 0.1.0
+flux --version     # flux 0.7.0
 ```
 
 ## Testing
@@ -191,6 +203,8 @@ node scripts/ui/check-donut.js    # the format ring behaves
 node scripts/ui/check-picker.js   # the row picker's popover behaves
 node scripts/ui/check-codec.js    # the codec picker's appearance rules behave
 node scripts/ui/check-settings.js # the settings overlay behaves
+node scripts/ui/check-theme.js    # the theme switcher and system preference behave
+node scripts/ui/check-outputs.js  # a finished row lists every file it wrote
 node scripts/ui/measure.js        # print the rendered geometry
 ```
 
@@ -207,12 +221,12 @@ CI jobs because they need a browser, which the CI runner does not install.
 platform win32 -- Python 3.12.13, pytest-9.1.1, pluggy-1.6.0
 rootdir: D:\Projects\flux
 configfile: pyproject.toml
-collected 16 items
+collected 337 items
 
-tests\test_updater.py ..............                                     [ 87%]
-tests\test_version.py ..                                                 [100%]
-
-============================= 16 passed in 0.09s ==============================
+tests/test_updater.py ...................................                [ 76%]
+tests/test_version.py .....                                              [ 83%]
+...
+============================= 337 passed in 62.05s =============================
 ```
 
 `node scripts/check-frontend.js` (abridged):
@@ -259,7 +273,7 @@ Download `flux-setup-<version>.exe` from [Releases](https://github.com/agnivesht
 
 Download `flux-windows-x64.zip` from [Releases](https://github.com/agniveshtm/flux/releases), unzip it anywhere and run `flux.exe` — no installation and no Python required.
 
-> **Video needs the companion:** the portable build starts image-only. Download `ffmpeg.exe` and `LICENSE-ffmpeg.txt` from the same release and put both in the folder with `flux.exe` to unlock video and audio conversion and keep the GPLv3 licence with the binary. The Windows setup does this for you.
+> **Video needs the companion:** the portable build ships without `ffmpeg.exe`, so video and audio conversion are unavailable until you download `ffmpeg.exe` and `LICENSE-ffmpeg.txt` from the same release and put both in the folder with `flux.exe` — that also keeps the GPLv3 licence with the binary. Images and documents work either way. The Windows setup stages the sidecar for you.
 
 > **Tip:** Releases carry the portable zip, the installer, the installer's SHA-256 and the optional `ffmpeg.exe` companion with its licence text. The setup is what the in-app updater downloads — and verifies against that checksum before offering **Restart & update** — so installed copies upgrade themselves in place.
 
@@ -281,7 +295,7 @@ Build the artifacts locally:
 ```bash
 uv run pyinstaller flux.spec                    # → dist/flux/ (onedir + _internal)
 cp vendor/ffmpeg.exe dist/ffmpeg.exe              # sidecar for the installer
-ISCC /DMyAppVersion=0.1.0 installer\flux.iss    # → dist/flux-setup-0.1.0.exe
+ISCC /DMyAppVersion=0.7.0 installer\flux.iss    # → dist/flux-setup-0.7.0.exe
 ```
 
 The `.iss` packages both binaries into `{app}`. `release.yml` performs the same staging and fails the build if the compiled setup reaches the 100 MB cap.
@@ -291,10 +305,11 @@ To diagnose a packaged build, set `FLUX_DEBUG=1`: `webview.start` then runs with
 Cut a release:
 
 ```bash
-# 1. bump the version in BOTH pyproject.toml and src/flux/__init__.py
+# 1. bump the single pin (rewrites pyproject.toml and uv.lock together)
+uv version --bump minor
 # 2. tag it and push
-git tag v0.1.0
-git push origin v0.1.0
+git tag v0.7.0
+git push origin v0.7.0
 ```
 
 `release.yml` then verifies that the tag, `pyproject.toml` and `flux.__version__` all agree, runs the test suite, builds the onedir bundle (`dist\flux\`, smoke-tested via `--version`), stages the vendored ffmpeg sidecar into `dist\`, zips the portable folder, compiles the installer with that version, enforces the 100 MB size cap, publishes the installer's SHA-256 beside it (the digest the updater verifies before installing), and uploads those files — plus the optional sidecar and its licence — to the release with auto-generated notes. The tag version is what the updater compares against, so the three-way check is what keeps updates working for everyone already installed.
