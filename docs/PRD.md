@@ -4,16 +4,16 @@
 
 Flux is a desktop file converter application for general consumers. It provides a simple, offline-first interface for converting between common image formats (JPG, PNG, WebP, ICO, AVIF, GIF and HEIC/HEIF), and — since Phase 2.1 — for converting video into MP4, still frames and animated GIF. Phase 2.2 widens the video matrix to WebM, MKV, MOV and AVI, and adds audio extraction from clips; Phase 2.5 completes that set with AIFF and Opus. Conversion itself runs entirely offline — the only network traffic is the optional in-app update check — and the app is packaged as a native Windows installer.
 
-Phase 3 adds a third family of inputs, **documents**. Markdown shipped in 3.0 (to HTML and plain text); PDF and Markdown → PDF are subphases 3.1 and 3.2; 3.3 widens the family to HTML input and a per-page output list (see Phase 3 below).
+Phase 3 adds a third family of inputs, **documents**. Markdown shipped in 3.0 (to HTML and plain text); PDF and Markdown → PDF are subphases 3.1 and 3.2; 3.3 widens the family to HTML and DOCX input and a per-page output list (see Phase 3 below).
 
-**Tech Stack**: Python + pywebview (desktop shell), Vue 3 + Tailwind CSS (frontend, in `src/flux/frontend`), Pillow + pillow-heif (image conversion), a vendored ffmpeg sidecar binary (video conversion, `vendor/ffmpeg.exe`, shipped beside `flux.exe` by the installer), pypdfium2 + mistune + markdownify (document conversion, Phase 3), PyInstaller + Inno Setup (packaging).
+**Tech Stack**: Python + pywebview (desktop shell), Vue 3 + Tailwind CSS (frontend, in `src/flux/frontend`), Pillow + pillow-heif (image conversion), a vendored ffmpeg sidecar binary (video conversion, `vendor/ffmpeg.exe`, shipped beside `flux.exe` by the installer), pypdfium2 + mistune + markdownify + mammoth (document conversion, Phase 3), PyInstaller + Inno Setup (packaging).
 
 ## Goals
 
 - Provide a clean, CloudConvert-inspired UI (crimson-red + black theme with light/dark toggle) for file conversion
 - Support all seven image formats in both directions (Phase 1.1 + 1.3): JPG, PNG, WebP, ICO, AVIF, GIF, HEIC
 - Convert video: video containers to MP4, WebM, MKV, MOV and AVI, video to still frames, clips to animated GIF, and clips to MP3, WAV, AIFF or Opus audio (Phase 2.1 + 2.2 + 2.5, capability-gated on ffmpeg)
-- Convert documents: Markdown to HTML and plain text (Phase 3.0), then PDF to text and to images, and Markdown to PDF (Phase 3.1 + 3.2), then HTML back to Markdown and one image per PDF page (Phase 3.3) — read locally, never uploaded
+- Convert documents: Markdown to HTML and plain text (Phase 3.0), then PDF to text and to images, and Markdown to PDF (Phase 3.1 + 3.2), then HTML and DOCX back to Markdown and one image per PDF page (Phase 3.3) — read locally, never uploaded
 - Work fully offline — no CDN dependencies, Vue vendored locally, Tailwind compiled via standalone CLI
 - Distribute via a single Windows installer (Inno Setup) built with PyInstaller
 - Keep conversion operations off the UI thread with progress reporting
@@ -55,7 +55,7 @@ split is in `research/phase3-documents/REPORT.md` (and `REPORT-docx.md` for
 | 3.0 The family, with Markdown | `DocumentConverter`, `mistune`, capability gating, derived rings, packaging pin, md → HTML/TXT | **Done** — #48 |
 | 3.1 PDF in | PDF → TXT; PDF → any image format; `pypdfium2` | **Done** — #49 |
 | 3.2 Rendering and structure | md → PDF through WebView2's print engine; PDF → MD with inferred structure | **Done** — #50 (print path needs a manual desktop check) |
-| 3.3 Widening | HTML input → MD; one input, many outputs (one image per PDF page); DOCX survey | **Done** — #51 |
+| 3.3 Widening | HTML/DOCX input → MD; one input, many outputs (one image per PDF page); DOCX survey | **Done** — #51 |
 
 ## Phase 1.1 — Format support
 
@@ -333,6 +333,7 @@ widens the inputs and the output contract.
 | Markdown → PDF | 3.2 | WebView2's own `PrintToPdfAsync`; the zero-dependency route (below) |
 | PDF → Markdown | 3.2 | Text *plus* inferred structure — headings, lists and emphasis recovered from font size and geometry |
 | HTML → Markdown | 3.3 | `markdownify` over the document body; pipe tables, fenced code and task lists kept |
+| DOCX → Markdown | 3.3 | `mammoth` maps Word's styles to HTML, the HTML reader turns that into Markdown; 0.16 MB, pure Python |
 
 ### Phase 3.0 — The document family, with Markdown
 
@@ -489,9 +490,9 @@ Deliberate limits:
   does not preserve leading spaces reliably.
 - **No OCR**, no digital signatures, no PDF/A, no encryption on output.
 
-### Phase 3.3 — Widening: HTML in, many outputs out, DOCX surveyed
+### Phase 3.3 — Widening: HTML and DOCX in, many outputs out
 
-Two structural changes and one survey, all shipped under #51:
+Three changes, all shipped under #51:
 
 - **HTML as an input.** `markdownify` (0.09 MB, MIT) plus BeautifulSoup (0.39
   MB) and soupsieve (0.22 MB) reads an HTML document back into Markdown. Only
@@ -512,29 +513,37 @@ Two structural changes and one survey, all shipped under #51:
   page that fails takes the earlier pages back: a failed row leaves nothing.
   The bridge sends the groups in `outputs: [{input, outputs: [...]}]` and the
   row UI lists every file a finished row wrote (full path in the tooltip).
-- **DOCX stays a survey.** Measured on this machine (the Phase 3.0 method):
-  mammoth 0.15 MB + cobble 0.01 MB (BSD-2, pure Python, no hook needed) reads
-  DOCX to HTML that markdownify turns into headings, emphasis and bullets;
-  docx2txt (~0.02 MB) reads flat text; **python-docx costs 1.47 MB + lxml 8.67
-  MB = 10.14 MB** and is the only candidate that reads structure or writes a
-  `.docx` (hooks-contrib ships `hook-lxml.py` and `hook-docx.py`). The
-  recommendation — mammoth for `docx → md`, docx2txt for `docx → txt`,
-  python-docx + lxml as the price of `md → docx` — is recorded, **nothing DOCX
-  ships in 3.3** (full measurements in `research/phase3-documents/REPORT-docx.md`
-  and DECISIONS 2026-12-23).
+- **DOCX input through mammoth.** The survey measured mammoth 0.15 MB + cobble
+  0.01 MB (BSD-2, pure Python, no hook needed) against **python-docx + lxml at
+  10.14 MB**, and the cheap half was taken: mammoth maps Word's own styles onto
+  semantic HTML (headings, bold and italic, bullet and numbered lists, tables)
+  and the HTML reader turns that into Markdown, so a `.docx` row converts to
+  `md` and nothing else. The table header row is inferred (`mammoth` writes
+  `<td>` only, never `<th>`), an empty or corrupt document reports instead of
+  writing a blank file, and the reader is gated on mammoth **and** markdownify
+  because the second half of the pipeline is markdownify's. A hand-built DOCX
+  fixture in `tests/docx_fixture.py` keeps python-docx out of the test suite
+  too. `research/phase3-documents/REPORT-docx.md` holds the full measurements.
 
 Deliberate limits:
 
 - **HTML output stays Markdown's.** `html` is written only by
   `MarkdownConverter`; the HTML input lands on the other side of the family,
   so `.html` → `.html` does not exist in the matrix.
-- **HTML → TXT is not offered.** The HTML row offers `md` only; text extraction
-  from HTML would be a second walk nobody asked for.
+- **HTML → TXT and DOCX → TXT are not offered.** Those rows offer `md` only;
+  docx2txt (~0.02 MB) is the surveyed route to `docx → txt` if it is ever
+  wanted, but a text export is a second walk nobody asked for.
+- **DOCX output (`md → docx`) is declined.** It is the one conversion that
+  needs python-docx + lxml (10.14 MB) — bigger than everything Phase 3 adds
+  together — so it stays a decision for a future subphase, not a free addition.
+- **DOCX tables are read best-effort.** The first row becomes the pipe table's
+  header, merged cells and nested tables are mammoth's call, and DOCX styles
+  outside its default map are dropped rather than guessed.
 - **One page size, one still per page.** A PDF's pages are rasterised at the
   same scale 2 and the same ceiling; there is no per-page target format, and
   pages are not collated into a contact sheet.
-- **DOCX, EPUB, ODT and RTF inputs are still out.** #51 asked for the DOCX
-  survey, not the conversion; EPUB/ODT/RTF were never surveyed.
+- **EPUB, ODT and RTF inputs are still out.** They were never surveyed; an
+  EPUB is a zip of XHTML and may ride on the HTML reader if it is ever taken.
 
 ## Non-Goals
 
@@ -546,9 +555,9 @@ Deliberate limits:
   whole other dependency class; Phase 3.1 refuses rather than emitting nothing
 - **A faithful PDF → Markdown round-trip** — 3.2 reconstructs structure
   best-effort from geometry; PDF was never markup
-- **DOCX, EPUB, ODT and RTF conversions** — the 3.3 survey prices DOCX input
-  at 0.16 MB (mammoth) and DOCX output at 10.14 MB (python-docx + lxml); neither
-  ships, and EPUB/ODT/RTF remain unscheduled
+- **DOCX output, EPUB, ODT and RTF** — DOCX input shipped in 3.3 (mammoth,
+  0.16 MB); DOCX output needs python-docx + lxml (10.14 MB) and stays declined,
+  and EPUB/ODT/RTF were never surveyed and remain unscheduled
 - Cloud/online conversion features — app must work fully offline
 - macOS/Linux installers in v1.0 — Windows only initially
 - Batch folder processing — single/multiple file selection only
@@ -752,6 +761,11 @@ Deliberate limits:
       the same change that makes it untrue (the PRD's 3.1 section, the
       conversion table and the limits list; the UI never had the copy, and the
       image converter's docstring now describes per-page output)
-- [x] `uv run pytest tests/ -q` (331 passed, and 331 in the Linux-shaped run
+- [x] DOCX input ships through mammoth (0.16 MB, pure Python): headings,
+      emphasis, lists and tables become Markdown through the HTML reader, with
+      the table header row inferred and a hand-built DOCX fixture keeping
+      python-docx out of the suite; DOCX output stays declined at python-docx +
+      lxml (10.14 MB)
+- [x] `uv run pytest tests/ -q` (337 passed, and 337 in the Linux-shaped run
       with printing unavailable), `node scripts/check-frontend.js` and all
       eight UI checks are green

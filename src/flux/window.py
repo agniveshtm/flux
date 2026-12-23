@@ -37,6 +37,7 @@ from flux.services import (
 )
 from flux.services.ffmpeg import NO_WINDOW_FLAGS, VIDEO_INPUT_FORMATS, locate_ffmpeg
 from flux.services.documents import (
+    DOCX_INPUT_FORMATS,
     HTML_INPUT_FORMATS,
     MARKDOWN_INPUT_FORMATS,
     PDF_INPUT_FORMATS,
@@ -128,7 +129,7 @@ class FluxAPI:
         # reader) stays a two-kind app and its document ring never appears.
         # Three converters because `txt` and `md` each have two producers and
         # only one writer is allowed per output format: HTML comes from
-        # Markdown, TXT from Markdown or a PDF, MD from a PDF or HTML.
+        # Markdown, TXT from Markdown or a PDF, MD from a PDF, HTML or DOCX.
         registry.register(MarkdownConverter())
         registry.register(PlainTextConverter())
         registry.register(ToMarkdownConverter())
@@ -491,7 +492,7 @@ class FluxAPI:
                 # (same reasoning as .avif in the preview map).
                 "Image files (*.jpg;*.jpeg;*.png;*.webp;*.ico;*.gif;*.avif;*.heic;*.heif)",
                 "Video files (*.mp4;*.mov;*.mkv;*.avi;*.webm;*.m4v;*.wmv;*.flv;*.mpg;*.mpeg;*.mts;*.m2ts;*.ts;*.3gp;*.ogv)",
-                "Document files (*.md;*.markdown;*.pdf;*.html;*.htm)",
+                "Document files (*.md;*.markdown;*.pdf;*.html;*.htm;*.docx)",
             ),
         )
         # Single-select yields a bare string while multi-select yields a tuple:
@@ -617,6 +618,7 @@ class FluxAPI:
                 *MARKDOWN_INPUT_FORMATS,
                 *PDF_INPUT_FORMATS,
                 *HTML_INPUT_FORMATS,
+                *DOCX_INPUT_FORMATS,
             )
         },
         ".mp3": "audio",

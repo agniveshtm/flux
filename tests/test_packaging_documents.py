@@ -143,3 +143,21 @@ def test_the_html_reader_is_imported_inside_a_function_only() -> None:
     assert 'find_spec("markdownify")' in source, (
         "the HTML reader's gate must probe markdownify without importing it"
     )
+
+
+def test_the_docx_reader_is_imported_inside_a_function_only() -> None:
+    """mammoth is pure Python, so analysis is all it needs - if it can see it.
+
+    No hook is required (the survey found none), which makes the literal
+    in-function import the *only* thing that gets mammoth into the frozen
+    bundle; a dynamic import would leave the `.docx` row offered and broken.
+    """
+    source = DOCUMENTS.read_text(encoding="utf-8")
+
+    assert _import_lines_outside_functions(source, "mammoth") == [], (
+        "documents.py imports mammoth outside a function; the gate must answer "
+        "with find_spec so the reader stays off the startup path"
+    )
+    assert 'find_spec("mammoth")' in source, (
+        "the DOCX reader's gate must probe mammoth without importing it"
+    )

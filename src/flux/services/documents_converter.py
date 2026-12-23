@@ -1,16 +1,16 @@
-"""Document conversion: Markdown out of PDF or HTML, and Markdown into HTML/PDF.
+"""Document conversion: Markdown out of PDF, HTML or DOCX, and Markdown into HTML/PDF.
 
 Three converters, not one, because the registry allows a single writer per
 output format and `txt` and `md` both have two legitimate producers: the
 Markdown walk (the same parse that feeds HTML) and document reading (PDF text
-extraction, HTML converted back). Splitting by *output* keeps that rule while
-leaving the input→target matrix identical from the user's side — a `.md` row
-still offers HTML, PDF and TXT, a `.pdf` row offers Markdown, TXT and stills,
-an `.html` row offers Markdown.
+extraction, HTML and DOCX converted back). Splitting by *output* keeps that rule
+while leaving the input→target matrix identical from the user's side — a `.md`
+row still offers HTML, PDF and TXT, a `.pdf` row offers Markdown, TXT and
+stills, an `.html` or `.docx` row offers Markdown.
 
     MarkdownConverter    md, markdown      ->  html, pdf
     PlainTextConverter   md, markdown, pdf ->  txt
-    ToMarkdownConverter  pdf, html, htm    ->  md
+    ToMarkdownConverter  pdf, html, htm, docx ->  md
 
 All three declare `kind="document"`, so they share one donut ring.
 """
@@ -29,12 +29,15 @@ from flux.converter import (
     normalize_format,
 )
 from flux.services.documents import (
+    DOCX_INPUT_FORMATS,
     HTML_INPUT_FORMATS,
     MARKDOWN_INPUT_FORMATS,
     MARKDOWN_OUTPUT_FORMATS,
     MARKDOWN_SOURCE_OUTPUT_FORMATS,
     PDF_INPUT_FORMATS,
     TEXT_OUTPUT_FORMATS,
+    docx_reader_available,
+    docx_to_markdown,
     html_reader_available,
     html_to_markdown,
     markdown_available,
@@ -155,13 +158,15 @@ class MarkdownConverter(DocumentConverter):
 
 
 class ToMarkdownConverter(DocumentConverter):
-    """PDF or HTML to Markdown.
+    """PDF, HTML or DOCX to Markdown.
 
     One writer for `md`: Markdown is an *output* only here, so a `.md` row
     never offers it back (a file is never a target of itself). A PDF's
-    structure is inferred from the page; an HTML document is converted back by
-    markdownify. Each input is gated on its own library, so a build with the
-    HTML reader but no PDF engine still converts HTML and the other way round.
+    structure is inferred from the page; an HTML document or a DOCX is
+    converted back by markdownify (mammoth turns a DOCX into the HTML that
+    markdownify reads). Each input is gated on its own libraries, so a build
+    with the HTML reader but no PDF engine still converts HTML and the other
+    way round.
     """
 
     @property
@@ -173,11 +178,15 @@ class ToMarkdownConverter(DocumentConverter):
             formats += list(PDF_INPUT_FORMATS)
         if html_reader_available():
             formats += list(HTML_INPUT_FORMATS)
+        if docx_reader_available():
+            formats += list(DOCX_INPUT_FORMATS)
         return formats
 
     @property
     def supported_output_formats(self) -> list[str]:
-        if not (pdf_available() or html_reader_available()):
+        if not (
+            pdf_available() or html_reader_available() or docx_reader_available()
+        ):
             return []
         return list(MARKDOWN_SOURCE_OUTPUT_FORMATS)
 
@@ -201,7 +210,8 @@ class ToMarkdownConverter(DocumentConverter):
         )
 
     def _encode(self, source: Path, output_path: Path) -> tuple[bool, str | None]:
-        if normalize_format(source.suffix) in HTML_INPUT_FORMATS:
+        suffix = normalize_format(source.suffix)
+        if suffix in HTML_INPUT_FORMATS:
             try:
                 markdown = html_to_markdown(source)
             except OSError as exc:
@@ -210,6 +220,17 @@ class ToMarkdownConverter(DocumentConverter):
                 return False, f"could not read the HTML ({exc})"
             if not markdown.strip():
                 return False, "no text found in this HTML"
+            return _write_text(markdown, output_path)
+
+        if suffix in DOCX_INPUT_FORMATS:
+            try:
+                markdown = docx_to_markdown(source)
+            except OSError as exc:
+                return False, f"could not read {source.name}: {exc}"
+            except Exception as exc:  # noqa: BLE001 - not a DOCX at all
+                return False, f"could not read the DOCX ({exc})"
+            if not markdown.strip():
+                return False, "no text found in this DOCX"
             return _write_text(markdown, output_path)
 
         try:

@@ -30,6 +30,7 @@ from pathlib import Path
 from flux.converter import ConverterRegistry, normalize_format
 from flux.services.audio_converter import mp3_quality, opus_bitrate
 from flux.services.documents import (
+    DOCX_INPUT_FORMATS,
     HTML_INPUT_FORMATS,
     MARKDOWN_INPUT_FORMATS,
     MARKDOWN_OUTPUT_FORMATS,
@@ -221,6 +222,8 @@ def test_frontend_mock_matches_backend_formats() -> None:
         inputs = [item for item in inputs if item not in PDF_INPUT_FORMATS]
     if "html" not in document_inputs:
         inputs = [item for item in inputs if item not in HTML_INPUT_FORMATS]
+    if "docx" not in document_inputs:
+        inputs = [item for item in inputs if item not in DOCX_INPUT_FORMATS]
     missing_documents = set(DOCUMENT_OUTPUT_FORMATS) - set(document_outputs)
     outputs = [item for item in outputs if item not in missing_documents]
 
@@ -325,6 +328,7 @@ def test_picker_offers_every_supported_input_format() -> None:
         *MARKDOWN_INPUT_FORMATS,
         *PDF_INPUT_FORMATS,
         *HTML_INPUT_FORMATS,
+        *DOCX_INPUT_FORMATS,
     ):
         assert f"*.{fmt}" in patterns, f"pickFiles filter is missing *.{fmt}"
 
@@ -356,16 +360,16 @@ def test_a_pdf_row_offers_markdown_text_and_stills_but_never_html() -> None:
     assert set(targets["md"]) == expected_md
 
 
-def test_an_html_row_offers_markdown_and_nothing_else() -> None:
-    """HTML input is the way back to Markdown, not a second rendering step.
+def test_html_and_docx_rows_offer_markdown_and_nothing_else() -> None:
+    """HTML and DOCX input are the way back to Markdown, not a rendering step.
 
-    The converter that reads HTML writes `md`, so the derived matrix gives the
-    row exactly that one target: no html (a file is never a target of itself),
+    The converter that reads them writes `md`, so the derived matrix gives the
+    rows exactly that one target: no html (a file is never a target of itself),
     no PDF, no stills - a page of markup is not a picture.
     """
     targets = FluxAPI().getSupportedFormats()["targets"]
 
-    for fmt in HTML_INPUT_FORMATS:
+    for fmt in (*HTML_INPUT_FORMATS, *DOCX_INPUT_FORMATS):
         assert set(targets[fmt]) == {"md"}, f"{fmt} row offers {targets[fmt]}"
     # The Markdown row still offers HTML: the pair is one-way only by direction.
     assert "html" in targets["md"]

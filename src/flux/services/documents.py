@@ -25,6 +25,7 @@ MARKDOWN_INPUT_FORMATS = ("md", "markdown")
 PDF_INPUT_FORMATS = ("pdf",)
 # .html and its old three-letter spelling .htm are one format read the same way.
 HTML_INPUT_FORMATS = ("html", "htm")
+DOCX_INPUT_FORMATS = ("docx",)
 
 # HTML is the rich rendering of Markdown, so only the Markdown converter writes
 # it. Plain text is a *different operation* with a different set of inputs - the
@@ -71,23 +72,59 @@ def html_reader_available() -> bool:
         return False
 
 
+def docx_reader_available() -> bool:
+    """Whether DOCX can be read into Markdown in this build.
+
+    `mammoth` is the DOCX reader and it is pure Python - no lxml, no
+    python-docx, no packaging hook. Its output goes through the same
+    markdownify pipeline as the HTML input, so this row needs the HTML
+    reader's library too: without it mammoth's HTML could not become Markdown.
+    """
+    try:
+        return find_spec("mammoth") is not None and find_spec("markdownify") is not None
+    except (ImportError, ValueError):
+        return False
+
+
 def html_to_markdown(source: Path) -> str:
     """Reconstruct Markdown from an HTML document, pipe tables included.
 
+    Only the body is read - a ``<head>`` carries the document title and the
+    stylesheet, neither of which is content a reader wrote.
+    """
+    return _html_to_markdown(
+        source.read_text(encoding="utf-8-sig", errors="replace")
+    )
+
+
+def docx_to_markdown(source: Path) -> str:
+    """Reconstruct Markdown from a DOCX document through mammoth's HTML.
+
+    mammoth maps Word's own styles onto semantic HTML - headings, bold and
+    italic, bullet and numbered lists, tables - and the HTML reader that
+    already exists does the rest, so DOCX and HTML share one Markdown pipeline.
+    mammoth carries no native code: the 10.14 MB python-docx + lxml route is
+    what a *writer* (``md -> docx``) would cost, not a reader.
+    """
+    import mammoth
+
+    with source.open("rb") as handle:
+        result = mammoth.convert_to_html(handle)
+    return _html_to_markdown(result.value)
+
+
+def _html_to_markdown(html: str) -> str:
+    """HTML to Markdown: the shared tail of the HTML and DOCX readers.
+
     `markdownify` converts the body: headings become ATX, lists keep their
     markers, code stays fenced, and a `<table>` comes back as a pipe table.
-    Only the body is read - a `<head>` carries the document title and the
-    stylesheet, neither of which is content a reader wrote.
-
-    Task-list checkboxes get their own converter: markdownify drops a bare
-    `<input>` and a task list is not a bullet without its `[x]`/`[ ]`.
+    Task-list checkboxes get their own converter because markdownify drops a
+    bare `<input>` and a task list is not a bullet without its `[x]`/`[ ]`.
     """
     import markdownify
     from bs4 import BeautifulSoup
 
-    soup = BeautifulSoup(
-        source.read_text(encoding="utf-8-sig", errors="replace"), "html.parser"
-    )
+    soup = BeautifulSoup(html, "html.parser")
     body = soup.body or soup
 
     class _Converter(markdownify.MarkdownConverter):
@@ -96,7 +133,15 @@ def html_to_markdown(source: Path) -> str:
                 return "[x] " if el.has_attr("checked") else "[ ] "
             return super().convert_input(el, text, parent_tags)
 
-    text = _Converter(heading_style="ATX", bullets="-", wrap=False).convert(str(body))
+    text = _Converter(
+        heading_style="ATX",
+        bullets="-",
+        wrap=False,
+        # A DOCX table arrives as `<td>` cells only (mammoth never emits
+        # `<th>`), so without this the pipe table gets an empty header row
+        # above the data. An HTML table that has a `<thead>` is untouched.
+        table_infer_header=True,
+    ).convert(str(body))
     lines = [line.rstrip() for line in text.strip().splitlines()]
     return "\n".join(lines) + "\n"
 

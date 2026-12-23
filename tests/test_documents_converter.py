@@ -6,7 +6,7 @@ have more than one producer:
 
     MarkdownConverter    md, markdown      -> html, pdf
     PlainTextConverter   md, markdown, pdf -> txt
-    ToMarkdownConverter  pdf, html, htm    -> md
+    ToMarkdownConverter  pdf, html, htm, docx -> md
 
 The conversion tests drive the real public entry point (`convert`), so
 filename reservation, format validation and the batch loop are exercised
@@ -33,6 +33,7 @@ import pytest
 from flux.converter import ConverterRegistry, UnsupportedFormatError
 from flux.services import documents
 from flux.services.documents import (
+    DOCX_INPUT_FORMATS,
     HTML_INPUT_FORMATS,
     MARKDOWN_INPUT_FORMATS,
     MARKDOWN_OUTPUT_FORMATS,
@@ -48,6 +49,7 @@ from flux.services.documents_converter import (
     PlainTextConverter,
 )
 from flux.services.pdf_print import print_available
+from docx_fixture import write_docx
 from pdf_fixture import write_pdf
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -504,9 +506,54 @@ def test_pdf_output_is_not_offered_when_printing_is_unavailable(
     assert converter.supported_output_formats == list(MARKDOWN_OUTPUT_FORMATS)
 
 
-def test_the_markdown_writer_reads_pdf_and_html() -> None:
+def test_the_markdown_writer_reads_pdf_html_and_docx() -> None:
     converter = ToMarkdownConverter()
     assert converter.kind == "document"
+    assert converter.supported_input_formats == [
+        *PDF_INPUT_FORMATS,
+        *HTML_INPUT_FORMATS,
+        *DOCX_INPUT_FORMATS,
+    ]
+    assert converter.supported_output_formats == ["md"]
+
+
+def test_a_build_without_the_html_reader_loses_the_html_and_docx_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A DOCX reads through markdownify's pipeline, so both gates answer False
+    # when markdownify is missing; the PDF row is a separate library and stays.
+    monkeypatch.setattr(
+        "flux.services.documents_converter.html_reader_available", lambda: False
+    )
+    monkeypatch.setattr(
+        "flux.services.documents_converter.docx_reader_available", lambda: False
+    )
+    converter = ToMarkdownConverter()
+    assert converter.supported_input_formats == list(PDF_INPUT_FORMATS)
+    assert converter.supported_output_formats == ["md"]
+
+
+def test_a_build_without_the_pdf_reader_keeps_the_html_and_docx_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "flux.services.documents_converter.pdf_available", lambda: False
+    )
+    converter = ToMarkdownConverter()
+    assert converter.supported_input_formats == [
+        *HTML_INPUT_FORMATS,
+        *DOCX_INPUT_FORMATS,
+    ]
+    assert converter.supported_output_formats == ["md"]
+
+
+def test_a_build_without_the_docx_reader_keeps_pdf_and_html(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "flux.services.documents_converter.docx_reader_available", lambda: False
+    )
+    converter = ToMarkdownConverter()
     assert converter.supported_input_formats == [
         *PDF_INPUT_FORMATS,
         *HTML_INPUT_FORMATS,
@@ -514,36 +561,29 @@ def test_the_markdown_writer_reads_pdf_and_html() -> None:
     assert converter.supported_output_formats == ["md"]
 
 
-def test_a_build_without_the_html_reader_keeps_the_pdf_row(
+def test_a_markdown_writer_with_no_reader_declares_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(
-        "flux.services.documents_converter.html_reader_available", lambda: False
-    )
-    converter = ToMarkdownConverter()
-    assert converter.supported_input_formats == list(PDF_INPUT_FORMATS)
-    assert converter.supported_output_formats == ["md"]
-
-
-def test_a_build_without_the_pdf_reader_keeps_the_html_row(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(
-        "flux.services.documents_converter.pdf_available", lambda: False
-    )
-    converter = ToMarkdownConverter()
-    assert converter.supported_input_formats == list(HTML_INPUT_FORMATS)
-    assert converter.supported_output_formats == ["md"]
-
-
-def test_a_markdown_writer_with_neither_reader_declares_nothing(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    for name in ("pdf_available", "html_reader_available"):
+    for name in ("pdf_available", "html_reader_available", "docx_reader_available"):
         monkeypatch.setattr(f"flux.services.documents_converter.{name}", lambda: False)
     converter = ToMarkdownConverter()
     assert converter.supported_input_formats == []
     assert converter.supported_output_formats == []
+
+
+def test_the_docx_reader_needs_markdownify_as_well_as_mammoth(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # mammoth produces HTML and markdownify turns it into Markdown, so mammoth
+    # without markdownify cannot read a DOCX; the gate has to say so rather
+    # than offer a row that fails at conversion time.
+    real_find_spec = documents.find_spec
+
+    def without_markdownify(name: str, *args: object, **kwargs: object) -> object:
+        return None if name == "markdownify" else real_find_spec(name, *args, **kwargs)
+
+    monkeypatch.setattr(documents, "find_spec", without_markdownify)
+    assert documents.docx_reader_available() is False
 
 
 def test_pdf_becomes_markdown_end_to_end(tmp_path: Path) -> None:
@@ -643,3 +683,62 @@ def test_the_htm_extension_reads_like_html(tmp_path: Path) -> None:
     result = _convert(tmp_path, source, "md", converter=ToMarkdownConverter())
     assert result.errors == []
     assert Path(result.output_paths[0]).name == "page.md"
+
+
+# --- DOCX -> Markdown ---------------------------------------------------------
+
+
+def test_docx_becomes_markdown_with_headings_lists_and_a_table(
+    tmp_path: Path,
+) -> None:
+    """mammoth maps Word's own styles onto HTML, and markdownify finishes it.
+
+    The fixture is a hand-built zip (`tests/docx_fixture.py`): reading a DOCX
+    costs mammoth + markdownify, and writing one would have cost python-docx
+    plus lxml, which is exactly the weight this conversion avoids.
+    """
+    source = write_docx(
+        tmp_path / "report.docx",
+        [
+            ("heading", "Quarterly Report"),
+            (
+                "paragraph",
+                [
+                    ("Some ", ""),
+                    ("bold", "bold"),
+                    (" text and ", ""),
+                    ("italic", "italic"),
+                    (".", ""),
+                ],
+            ),
+            ("bullet", "first bullet"),
+            ("bullet", "second bullet"),
+            ("table", [["Name", "Value"], ["alpha", "1"]]),
+        ],
+    )
+    result = _convert(tmp_path, source, "md", converter=ToMarkdownConverter())
+
+    assert result.errors == []
+    output = Path(result.output_paths[0])
+    assert output.name == "report.md"
+    markdown = output.read_text(encoding="utf-8")
+    assert markdown.startswith("# Quarterly Report")
+    assert "Some **bold** text and *italic*." in markdown
+    assert "- first bullet\n- second bullet" in markdown
+    # The first row is the table's header: mammoth writes <td> only, and the
+    # header inference keeps the pipe table from getting an empty header row.
+    assert "| Name | Value |\n| --- | --- |\n| alpha | 1 |" in markdown
+
+
+def test_a_broken_docx_reports_rather_than_writing_an_output(tmp_path: Path) -> None:
+    source = _write(tmp_path, "broken.docx", "this is not a zip")
+    result = _convert(tmp_path, source, "md", converter=ToMarkdownConverter())
+    assert result.errors and "could not read the DOCX" in result.errors[0]
+    assert result.output_paths == []
+
+
+def test_an_empty_docx_writes_no_markdown(tmp_path: Path) -> None:
+    source = write_docx(tmp_path / "empty.docx", [])
+    result = _convert(tmp_path, source, "md", converter=ToMarkdownConverter())
+    assert result.errors and "no text found" in result.errors[0]
+    assert result.output_paths == []

@@ -83,7 +83,7 @@ const mockSupportedFormats = {
   input: ['jpg', 'jpeg', 'png', 'webp', 'ico', 'gif', 'avif', 'heic', 'heif',
     'mp4', 'mov', 'mkv', 'avi', 'webm', 'm4v', 'wmv', 'flv',
     'mpg', 'mpeg', 'mts', 'm2ts', 'ts', '3gp', 'ogv',
-    'md', 'markdown', 'pdf', 'html', 'htm'],
+    'md', 'markdown', 'pdf', 'html', 'htm', 'docx'],
   output: [
     'jpg', 'png', 'webp', 'ico', 'gif', 'avif', 'heic',
     'mp4', 'webm', 'mkv', 'mov', 'avi', 'mp3', 'wav', 'aiff', 'opus',
@@ -136,8 +136,9 @@ const mockSupportedFormats = {
   // The document rows of `input`, listed separately for the same reason as
   // videoInputs: the matrix builder below has to know which inputs are
   // documents. Mirrors flux.services.documents.MARKDOWN_INPUT_FORMATS,
-  // PDF_INPUT_FORMATS and HTML_INPUT_FORMATS; pinned by tests/test_formats.py.
-  documentInputs: ['md', 'markdown', 'pdf', 'html', 'htm'],
+  // PDF_INPUT_FORMATS, HTML_INPUT_FORMATS and DOCX_INPUT_FORMATS; pinned by
+  // tests/test_formats.py.
+  documentInputs: ['md', 'markdown', 'pdf', 'html', 'htm', 'docx'],
 };
 
 // The mock's input->target matrix, the shape FluxAPI.getSupportedFormats()
@@ -163,13 +164,13 @@ mockSupportedFormats.input.forEach((input) => {
   // input, which is the registry's pairing rule. Markdown rows offer the two
   // document targets and nothing else; a PDF row offers plain text (the PDF's
   // text layer) and Markdown plus every image target, because each page is
-  // rasterised and becomes an ordinary still; an HTML row converts back to
-  // Markdown and nothing else. No still or clip row offers HTML: rendering an
-  // image to HTML would be a "<img src>" page, not a conversion.
+  // rasterised and becomes an ordinary still; an HTML or DOCX row converts
+  // back to Markdown and nothing else. No still or clip row offers HTML:
+  // rendering an image to HTML would be a "<img src>" page, not a conversion.
   const kinds = mockSupportedFormats.kinds;
   const isPdf = input === 'pdf';
-  const isHtml = input === 'html' || input === 'htm';
-  const documentTargets = isHtml
+  const markdownBack = input === 'html' || input === 'htm' || input === 'docx';
+  const documentTargets = markdownBack
     ? ['md']
     : (isPdf ? ['md', 'txt'] : ['html', 'pdf', 'txt']);
   mockSupportedFormats.targets[input] = mockSupportedFormats.output.filter((out) => {

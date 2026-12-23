@@ -451,3 +451,17 @@ through as literals. Tested in Git Bash - curl receives exactly two arguments.
 - **3.1's "first page only" limit is gone** from the PRD's status table, conversion table, limits list and acceptance criteria in the same change that made it untrue, and the image converter's docstring describes per-page output. Two `markdownify`-adjacent packaging facts are pinned with the mistune ones: a literal in-function import and a `find_spec` gate.
 
 - Tests 318 → 331 (multi-page naming and cleanup, a partially-failed batch, HTML round-trips, gating per library, the bridge's grouped progress payload, picker and preview pins), `check-frontend` and all eight UI checks green (`scripts/ui/check-outputs.js` is the new one), 331 in the Linux-shaped run with printing unavailable, and `app.css` rebuilt for the row's output list.
+
+## 2026-12-23 (DOCX input shipped: the cheap half of the survey)
+
+- **DOCX reads back to Markdown.** mammoth 0.15 MB + cobble 0.01 MB (BSD-2, pure Python, no hook) maps Word's own styles onto semantic HTML — headings, bold and italic, bullet and numbered lists, tables — and the HTML reader that shipped hours earlier turns that into Markdown. A `.docx` row offers `md` and nothing else. DOCX output stays declined: `md → docx` needs python-docx + lxml at 10.14 MB, 60x the reader's price.
+
+- **The gate is `mammoth and markdownify`.** The second half of the pipeline is markdownify's, so a build missing either offers no `.docx` row rather than a row that fails; mammoth is imported with the same literal in-function statement the other document libraries use, pinned by the packaging test.
+
+- **Tables get their header back.** mammoth emits `<td>` cells and never `<th>`, so the shared HTML reader turns on markdownify's `table_infer_header` — without it a DOCX table came out with an empty header row above the data. An HTML table that has a `<thead>` renders exactly as before.
+
+- **The test suite builds its own DOCX.** `tests/docx_fixture.py` writes the OOXML zip by hand (content types, relationships, document, styles, numbering), the same choice `pdf_fixture.py` made for PDFs — so python-docx stays out of the dev dependencies as well as the app.
+
+- **The issue is the follow-up record.** #51's five criteria are ticked, DOCX input is added and delivered, and what stays out (DOCX output, EPUB/ODT/RTF, thumbnail sheets) is written down there instead of being implied.
+
+- Tests 331 → 337 (the DOCX round trip, broken and empty documents, per-library gating and the markdownify dependency in the DOCX gate), `check-frontend` and all eight UI checks green, 337 in the Linux-shaped run.

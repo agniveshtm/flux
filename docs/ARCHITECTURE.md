@@ -330,6 +330,8 @@ PDF and PDF → Markdown, and 3.3 added HTML input and per-page output:
      ── pypdfium2 text objects ──► font size / font name ──► MD  ── shipped
 
 .html/.htm ── markdownify over <body> ──► MD                    ── shipped (3.3)
+
+.docx ── mammoth ──► HTML ── markdownify over <body> ──► MD      ── shipped (3.3)
 ```
 
 The families share nothing but the batch loop in `convert_files()`: markdown is
@@ -369,6 +371,12 @@ Rules this pipeline has to keep:
   converter for task-list checkboxes; the derived matrix gives an `.html`/
   `.htm` row `md` and nothing else. It is gated like the other document
   libraries and imported inside a function, so PyInstaller collects it.
+- **DOCX shares the HTML reader's tail.** mammoth (pure Python, 0.16 MB)
+  maps Word's styles onto semantic HTML and `_html_to_markdown` finishes the
+  job, so the DOCX row offers `md` through the same pipeline and its gate is
+  `mammoth and markdownify`. mammoth emits `<td>` only, so the reader infers
+  the table's header row; the writer route (`md → docx`, python-docx + lxml,
+  10.14 MB) is declined (DECISIONS 2026-12-23).
 - **Text output invents nothing; Markdown output is inference.** `pdf → txt`
   returns the PDF's own text layer in page order and nothing else. `pdf → md`
   reconstructs what the page says — headings from font size, bold/italic from
@@ -394,8 +402,8 @@ Rules this pipeline has to keep:
   set from the registered converters' `kind` (plus each converter's
   `also_video_outputs`), so a fourth ring is a registration side effect rather
   than a literal to edit.
-- **Capability gating is the same gate.** No `pypdfium2`/`mistune`/`markdownify`,
-  no document formats, and the app is what it was before the phase.
+- **Capability gating is the same gate.** No `pypdfium2`/`mistune`/`markdownify`/
+  `mammoth`, no document formats, and the app is what it was before the phase.
 
 ### Runtime dependencies
 
@@ -409,6 +417,7 @@ The app's runtime dependencies are deliberately minimal (Architecture decision 3
 | `mistune` | Markdown parse → HTML / AST | Phase 3.0. 0.25 MB on disk, **42 KB in the frozen bundle** (PYZ-compressed, plugin modules included). BSD-3. Capability-gated, and imported lazily — the gate answers with `find_spec`. |
 | `pypdfium2` | PDF text extraction, page rasterisation | 8.14 MB of payload (7.5 MB of it `pdfium.dll`, collected by `hook-pypdfium2_raw`). BSD-3 over Apache-2.0 PDFium. Imported lazily in `documents.py` and `image_converter.py`, gated with `find_spec`. |
 | `markdownify` | HTML input → Markdown | Phase 3.3. 0.09 MB MIT plus BeautifulSoup (0.39 MB) and soupsieve (0.22 MB); pure Python, no spec collection needed. Imported lazily in `documents.py`, gated with `find_spec`. |
+| `mammoth` | DOCX input → HTML for the Markdown reader | Phase 3.3. 0.15 MB BSD-2 plus cobble (0.01 MB); pure Python, no hook needed. Imported lazily in `documents.py`, gated with `find_spec` together with markdownify. |
 
 **In-process third-party code is a licence boundary, not just a size one.**
 `ffmpeg` is GPLv3 and stays a *subprocess* (argv and pipes), so the GPL reaches
@@ -476,7 +485,7 @@ flux/
 │   │   ├── video_converter.py  # FFmpegVideoConverter (MP4/WebM/MKV/MOV/AVI)
 │   │   ├── audio_converter.py  # FFmpegAudioConverter (MP3/WAV/AIFF/Opus from clips)
 │   │   ├── documents.py        # GFM rendering, PDF text, PDF -> Markdown inference
-│   │   ├── documents_converter.py  # MarkdownConverter (md -> html/pdf), PlainTextConverter (md/pdf -> txt), ToMarkdownConverter (pdf/html -> md)
+│   │   ├── documents_converter.py  # MarkdownConverter (md -> html/pdf), PlainTextConverter (md/pdf -> txt), ToMarkdownConverter (pdf/html/docx -> md)
 │   │   ├── pdf_print.py        # HTML -> PDF through WebView2's PrintToPdfAsync
 │   │   └── updater.py         # GitHub release check + installer download
 │   ├── assets/                 # favicons, logos

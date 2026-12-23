@@ -241,6 +241,8 @@ def test_documents_and_audio_answer_with_an_icon_not_an_error(
     page.write_text("<p>hi</p>", encoding="utf-8")
     legacy = tmp_path / "page.htm"
     legacy.write_text("<p>hi</p>", encoding="utf-8")
+    word = tmp_path / "doc.docx"
+    word.write_bytes(b"PK\x03\x04")
     audio = tmp_path / "clip.mp3"
     audio.write_bytes(b"ID3")
 
@@ -248,6 +250,7 @@ def test_documents_and_audio_answer_with_an_icon_not_an_error(
     assert api.getFilePreview(str(pdf)) == {"icon": "document"}
     assert api.getFilePreview(str(page)) == {"icon": "document"}
     assert api.getFilePreview(str(legacy)) == {"icon": "document"}
+    assert api.getFilePreview(str(word)) == {"icon": "document"}
     assert api.getFilePreview(str(audio)) == {"icon": "audio"}
 
     # A type the bridge does not know is still refused - the allowlist is the

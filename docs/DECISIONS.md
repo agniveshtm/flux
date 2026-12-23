@@ -639,5 +639,31 @@
   surveyed DOCX numbers live in the PRD Phase 3.3 section and
   `research/phase3-documents/REPORT-docx.md`.
 
+## 2026-12-23 — DOCX input ships via mammoth; DOCX output stays declined
+
+- **Decision:** `docx` joins the inputs that convert back to Markdown — a
+  `.docx` row offers `md` and nothing else — read by **mammoth 0.15 MB + cobble
+  0.01 MB** (BSD-2, pure Python, no packaging hook) into semantic HTML, then
+  through the same markdownify pipeline the HTML input already ships. DOCX
+  output (`md → docx`) is declined: it is the only conversion that needs
+  python-docx + lxml at 10.14 MB.
+- **Alternatives:** python-docx + lxml (10.14 MB) for structure reading, which
+  is the writer's price paid for a read-only job; docx2txt (~0.02 MB) for flat
+  text only; `htmldocx` on top of python-docx for output; hand-rolling OOXML.
+- **Why the cheap half of the survey:** the survey measured both halves and the
+  gap is 60x - mammoth reads headings, emphasis, bullet/numbered lists and
+  tables for 0.16 MB, while python-docx's size is almost entirely `lxml`
+  (8.67 MB) and only matters for *writing*. "The format people actually
+  receive" is a reader's problem first; taking the input half now and deferring
+  the output half keeps the installer where it is.
+- **Consequences:** the reader gate is `mammoth and markdownify`, because the
+  second half of the pipeline is markdownify's - a build missing either offers
+  no `.docx` row rather than a row that fails. A DOCX table arrives as `<td>`
+  only, so the shared HTML reader infers the header row (`table_infer_header`);
+  an HTML table with `<thead>` is unchanged. The test suite builds its DOCX
+  fixtures as hand-written zips (`tests/docx_fixture.py`) so python-docx stays
+  out of the dev dependencies too. `docx → txt` is not offered; docx2txt is the
+  surveyed route if a plain-text target is ever wanted.
+
 
 
