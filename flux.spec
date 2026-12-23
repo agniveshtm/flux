@@ -79,11 +79,13 @@ a = Analysis(
         # sides in sync; tests/test_main.py pins the contract.
         ("src/flux/frontend", "flux/frontend"),
         ("src/flux/assets", "flux/assets"),
-        # pyproject.toml carries the single version pin. Bundling it keeps the
-        # frozen build's fallback readable when no distribution metadata is
-        # present (e.g. a build made before copy_metadata started being
-        # collected, or with metadata stripped). The copy_metadata call below
-        # is the primary path; this is the belt and braces behind it.
+        # pyproject.toml carries the single version pin, and in a frozen build
+        # it is the one flux.__version__ reads first: it has a single filename,
+        # so an in-place upgrade overwrites it and it can never be shadowed by
+        # a stale sibling the way a leftover flux-<old>.dist-info (which Inno
+        # Setup does not delete on upgrade) shadows the new metadata - the
+        # 0.6.0 -> 0.7.0 incident. The copy_metadata call below is the
+        # fallback for a build whose bundled pyproject.toml is ever missing.
         ("pyproject.toml", "."),
         *copy_metadata("flux"),
     ],

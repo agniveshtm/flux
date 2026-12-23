@@ -66,6 +66,21 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
+[InstallDelete]
+; An onedir upgrade overwrites files but never removes ones the new build no
+; longer ships, so without this the previous payload stays beside the new
+; one. That is not just clutter: flux.spec bundles the distribution metadata
+; in a version-named flux-<ver>.dist-info directory, and with the old one
+; still present importlib.metadata returns the alphabetically first - the
+; old version - so a 0.6.0 -> 0.7.0 upgrade kept reporting 0.6.0 even though
+; every code file was new. Deleting the whole _internal payload before the
+; copy makes the installed tree exactly the new build's tree; nothing
+; user-owned lives there (settings sit under %LOCALAPPDATA%\Flux).
+; flux.__version__ also reads the bundled pyproject.toml first now, so the
+; reported version no longer depends on this cleanup - but orphaned payload
+; from removed or renamed dependencies would still accumulate without it.
+Type: filesandordirs; Name: "{app}\_internal"
+
 [Files]
 ; onedir build: flux.exe plus its _internal payload. recursesubdirs is what
 ; carries the payload; without it the installed copy would launch and fail on
