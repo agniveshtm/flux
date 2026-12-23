@@ -5,14 +5,6 @@
   </picture>
 </div>
 
-## Promo
-
-<div align="center">
-  <video src="src/flux/assets/flux-promo.mp4" controls muted loop playsinline width="720"></video>
-</div>
-
-[Download the promo video](src/flux/assets/flux-promo.mp4)
-
 ## Features
 
 - 🖼️ **Drag & drop or pick** — drop images onto the window or use **Select files**; dropped files keep their real paths (a Python-side drop listener delivers them over the bridge).
