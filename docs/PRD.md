@@ -41,7 +41,7 @@ implementation**. It needs its own build and deploy pipeline and shares nothing
 with the desktop packaging, so it is tracked separately in #42 rather than
 gating a desktop release.
 
-**Phase 3 — documents**
+**Phase 3 — documents (shipped in v0.7.0)**
 
 Split by what the work actually is, not by file extension: 3.0 makes documents
 a family, 3.1 parses, 3.2 renders and reconstructs structure, 3.3 widens the

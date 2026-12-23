@@ -465,3 +465,13 @@ through as literals. Tested in Git Bash - curl receives exactly two arguments.
 - **The issue is the follow-up record.** #51's five criteria are ticked, DOCX input is added and delivered, and what stays out (DOCX output, EPUB/ODT/RTF, thumbnail sheets) is written down there instead of being implied.
 
 - Tests 331 → 337 (the DOCX round trip, broken and empty documents, per-library gating and the markdownify dependency in the DOCX gate), `check-frontend` and all eight UI checks green, 337 in the Linux-shaped run.
+
+## 2026-12-23 (v0.7.0 shipped: Phase 3 closed)
+
+- **v0.7.0 carries all of Phase 3.** The bump was one command — `uv version --bump` moves the single pin in `pyproject.toml` and `uv.lock`, `flux.__version__` derives from it, and the installer takes `/DMyAppVersion` from the tag — so there was no literal to chase. Four subphases shipped documents: 3.0 the family with Markdown (#48), 3.1 PDF in (#49), 3.2 Markdown → PDF and PDF → Markdown (#50, print path verified by hand) and 3.3 HTML and DOCX input with one-to-many outputs (#51).
+
+- **The README and the site caught up with the app.** Both were still v0.2.0-era copy — "six formats, both directions", "thirty conversion paths", "runtime dependencies: Pillow, pywebview" — so the feature list, the tech-stack table, the image matrix (HEIC added, now 7×6), the at-a-glance facts (30 readable format names, 20 targets, 312 pairs in the shipped build) and the release instructions (`uv version --bump`, one pin) now say what v0.7.0 actually is.
+
+- **What stays out is written down, not implied.** Issue #51's "Deliberately not implemented" list is the honest remainder: DOCX output (python-docx + lxml, 10.14 MB), `docx → txt` (docx2txt, ~0.02 MB), EPUB/ODT/RTF (never surveyed) and the video thumbnail sheet the one-to-many contract unlocks but no conversion implements.
+
+- Tests 337 passed; `check-frontend` and all eight UI checks green; the repo at that point is the merged Phase 3.3 branch with the README/site copy brought up to v0.7.0.
