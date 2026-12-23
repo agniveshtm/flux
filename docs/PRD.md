@@ -4,16 +4,16 @@
 
 Flux is a desktop file converter application for general consumers. It provides a simple, offline-first interface for converting between common image formats (JPG, PNG, WebP, ICO, AVIF, GIF and HEIC/HEIF), and — since Phase 2.1 — for converting video into MP4, still frames and animated GIF. Phase 2.2 widens the video matrix to WebM, MKV, MOV and AVI, and adds audio extraction from clips; Phase 2.5 completes that set with AIFF and Opus. Conversion itself runs entirely offline — the only network traffic is the optional in-app update check — and the app is packaged as a native Windows installer.
 
-Phase 3 adds a third family of inputs, **documents**. Markdown shipped in 3.0 (to HTML and plain text); PDF and Markdown → PDF are subphases 3.1 and 3.2 (see Phase 3.0 below).
+Phase 3 adds a third family of inputs, **documents**. Markdown shipped in 3.0 (to HTML and plain text); PDF and Markdown → PDF are subphases 3.1 and 3.2; 3.3 widens the family to HTML input and a per-page output list (see Phase 3 below).
 
-**Tech Stack**: Python + pywebview (desktop shell), Vue 3 + Tailwind CSS (frontend, in `src/flux/frontend`), Pillow + pillow-heif (image conversion), a vendored ffmpeg sidecar binary (video conversion, `vendor/ffmpeg.exe`, shipped beside `flux.exe` by the installer), pypdfium2 + mistune (document conversion, Phase 3), PyInstaller + Inno Setup (packaging).
+**Tech Stack**: Python + pywebview (desktop shell), Vue 3 + Tailwind CSS (frontend, in `src/flux/frontend`), Pillow + pillow-heif (image conversion), a vendored ffmpeg sidecar binary (video conversion, `vendor/ffmpeg.exe`, shipped beside `flux.exe` by the installer), pypdfium2 + mistune + markdownify (document conversion, Phase 3), PyInstaller + Inno Setup (packaging).
 
 ## Goals
 
 - Provide a clean, CloudConvert-inspired UI (crimson-red + black theme with light/dark toggle) for file conversion
 - Support all seven image formats in both directions (Phase 1.1 + 1.3): JPG, PNG, WebP, ICO, AVIF, GIF, HEIC
 - Convert video: video containers to MP4, WebM, MKV, MOV and AVI, video to still frames, clips to animated GIF, and clips to MP3, WAV, AIFF or Opus audio (Phase 2.1 + 2.2 + 2.5, capability-gated on ffmpeg)
-- Convert documents: Markdown to HTML and plain text (Phase 3.0), then PDF to text and to images, and Markdown to PDF (Phase 3.1 + 3.2) — read locally, never uploaded
+- Convert documents: Markdown to HTML and plain text (Phase 3.0), then PDF to text and to images, and Markdown to PDF (Phase 3.1 + 3.2), then HTML back to Markdown and one image per PDF page (Phase 3.3) — read locally, never uploaded
 - Work fully offline — no CDN dependencies, Vue vendored locally, Tailwind compiled via standalone CLI
 - Distribute via a single Windows installer (Inno Setup) built with PyInstaller
 - Keep conversion operations off the UI thread with progress reporting
@@ -41,19 +41,21 @@ implementation**. It needs its own build and deploy pipeline and shares nothing
 with the desktop packaging, so it is tracked separately in #42 rather than
 gating a desktop release.
 
-**Phase 3 — documents (planned)**
+**Phase 3 — documents**
 
 Split by what the work actually is, not by file extension: 3.0 makes documents
-a family, 3.1 parses, 3.2 renders and reconstructs structure. The dependency
-research behind the split is in `research/phase3-documents/REPORT.md`; the
-choices are argued in DECISIONS 2026-12-12.
+a family, 3.1 parses, 3.2 renders and reconstructs structure, 3.3 widens the
+inputs and lets one input own many outputs. The dependency research behind the
+split is in `research/phase3-documents/REPORT.md` (and `REPORT-docx.md` for
+3.3's DOCX survey); the choices are argued in DECISIONS 2026-12-12 and
+2026-12-23.
 
 | Subphase | Scope | Status |
 | --- | --- | --- |
 | 3.0 The family, with Markdown | `DocumentConverter`, `mistune`, capability gating, derived rings, packaging pin, md → HTML/TXT | **Done** — #48 |
-| 3.1 PDF in | PDF → TXT; PDF → first page as any image format; `pypdfium2` | **Done** — #49 |
+| 3.1 PDF in | PDF → TXT; PDF → any image format; `pypdfium2` | **Done** — #49 |
 | 3.2 Rendering and structure | md → PDF through WebView2's print engine; PDF → MD with inferred structure | **Done** — #50 (print path needs a manual desktop check) |
-| 3.3 Widening (candidate) | DOCX/HTML/EPUB inputs, one-input-many-outputs for multi-page PDF | **Candidate** — #51 |
+| 3.3 Widening | HTML input → MD; one input, many outputs (one image per PDF page); DOCX survey | **Done** — #51 |
 
 ## Phase 1.1 — Format support
 
@@ -319,16 +321,18 @@ disk and the only two with a clean, permissively-licensed path to a working
 converter.
 
 The phase is split by what the work is rather than by extension: 3.0 makes
-documents a family, 3.1 parses them, 3.2 renders and reconstructs them.
+documents a family, 3.1 parses them, 3.2 renders and reconstructs them, 3.3
+widens the inputs and the output contract.
 
 | Conversion | Subphase | Notes |
 | --- | --- | --- |
 | Markdown → HTML | **3.0** | `mistune` with its table, strikethrough, task-list and footnote plugins; written as a self-contained file with the CSS inlined |
 | Markdown → TXT | **3.0** | The same parse walked for text nodes — no second renderer, no second dependency |
 | PDF → TXT | **3.1** | `pypdfium2` text page in reading order, one blank line between pages | 
-| PDF → image (first page) | **3.1** | `page.render(scale=2)` → Pillow → the existing image pipeline; an A4 page is ~1190×1684 |
+| PDF → images | **3.1** | `page.render(scale=2)` → Pillow → the existing image pipeline; an A4 page is ~1190×1684. One file per page since 3.3 |
 | Markdown → PDF | 3.2 | WebView2's own `PrintToPdfAsync`; the zero-dependency route (below) |
 | PDF → Markdown | 3.2 | Text *plus* inferred structure — headings, lists and emphasis recovered from font size and geometry |
+| HTML → Markdown | 3.3 | `markdownify` over the document body; pipe tables, fenced code and task lists kept |
 
 ### Phase 3.0 — The document family, with Markdown
 
@@ -398,7 +402,7 @@ one packaging change the family deferred, verified on a real build.
 | Conversion | Notes |
 | --- | --- |
 | PDF → TXT | `textpage.get_text_range()` per page, joined in page order with one blank line between pages. Deliberately plain: no headings or paragraphs are invented here — that is the Markdown reconstruction's job, and mixing the two would make a "text" output full of guessed structure. |
-| PDF → image | Page 1 drawn at scale 2 (~144 DPI, so an A4 page is ~1190×1684) and handed to the ordinary Pillow pipeline, so **every** image target works — the same shape as video → stills, including its temp-file cleanup. |
+| PDF → image | Each page drawn at scale 2 (~144 DPI, so an A4 page is ~1190×1684) and handed to the ordinary Pillow pipeline, so **every** image target works — the same shape as video → stills, including its temp-file cleanup. One file per page since 3.3 (see below). |
 
 Deliberate limits:
 
@@ -408,16 +412,18 @@ Deliberate limits:
   writes TXT from Markdown or a PDF. The user-facing matrix is unchanged — a
   `.md` row still offers both — and it keeps the "one writer" rule intact
   instead of weakening it for one format (DECISIONS 2026-12-12).
-- **PDF → image is first page only.** One input row produces exactly one
-  output (`convert_files()` appends one `(input, output)` pair, and that mapping
-  is what puts results back on the right row), so "one PNG per page" needs a
-  contract change, not a converter. First-page-only matches video → stills;
-  one-to-many is 3.3.
+- **One input row owns a list of outputs (since 3.3).** `ConversionResult.outputs`
+  is `(input, outputs)` — one entry per input, holding every file it wrote — so
+  a 12-page PDF becomes 12 images (`report-page-1.png` …) and all twelve stay on
+  the row that produced them. 3.1 shipped first-page-only because one row
+  produced exactly one pair; the contract changed once for every family when
+  multi-page output arrived (DECISIONS 2026-12-12, revised 2026-12-23), and the
+  row UI lists every file a finished row wrote.
 - **The document converters never write an image format.** `register()` raises
   on a duplicate output format, so `png` stays the image converter's. PDF
   input works the way video input already does: the **image converter declares
-  `pdf` as an input**, rasterises page 1, and hands it to its own pipeline — so
-  quality, transparency and ICO sizes apply to a page exactly as to a photo.
+  `pdf` as an input**, rasterises each page, and hands it to its own pipeline —
+  so quality, transparency and ICO sizes apply to a page exactly as to a photo.
 - **A scanned PDF yields nothing.** Text extraction reads an embedded text
   layer; a scan is pixels. OCR is a separate dependency class (Tesseract) and
   is not in scope — the app must say "no text found", not produce an empty file
@@ -483,13 +489,52 @@ Deliberate limits:
   does not preserve leading spaces reliably.
 - **No OCR**, no digital signatures, no PDF/A, no encryption on output.
 
-### Phase 3.3 — Candidate, not committed
+### Phase 3.3 — Widening: HTML in, many outputs out, DOCX surveyed
 
-Widening the family once 3.1 and 3.2 are real: DOCX (the format people actually
-receive), HTML as an input, EPUB/ODT/RTF; and **one input row producing many
-outputs**, which is what multi-page PDF → images needs. `markdownify` (0.09 MB,
-MIT, + BeautifulSoup) is the html→md candidate — no licence concern, and it
-round-tripped a pipe table cleanly in the probe. Nothing here is scheduled.
+Two structural changes and one survey, all shipped under #51:
+
+- **HTML as an input.** `markdownify` (0.09 MB, MIT) plus BeautifulSoup (0.39
+  MB) and soupsieve (0.22 MB) reads an HTML document back into Markdown. Only
+  the body is read — the `<head>` carries the title and the stylesheet, neither
+  of which is content — and task-list checkboxes get their own converter so a
+  `[x]`/`[ ]` list stays one. The probe that decided it round-tripped the
+  rendered `tables.md` corpus to a **pipe table intact**, and that is a test.
+  The matrix gives the `.html` and `.htm` rows `md` and nothing else: no html
+  (a file is never a target of itself), no PDF, no stills.
+- **One input row, many outputs.** `ConversionResult.outputs` became
+  `(input, outputs)` — one entry per input, holding every file it wrote — and
+  `output_paths` is now derived from it. Video, audio and the single-output
+  document converters report a one-element list; the image converter is the
+  first writer that reports several. A multi-page PDF renders **one image per
+  page**, named `report-page-1.png`, `report-page-2.png` …, rendered and
+  encoded one page at a time so a long document holds one page's pixels; a
+  one-page PDF keeps the plain `report.png` name every other input gets. A
+  page that fails takes the earlier pages back: a failed row leaves nothing.
+  The bridge sends the groups in `outputs: [{input, outputs: [...]}]` and the
+  row UI lists every file a finished row wrote (full path in the tooltip).
+- **DOCX stays a survey.** Measured on this machine (the Phase 3.0 method):
+  mammoth 0.15 MB + cobble 0.01 MB (BSD-2, pure Python, no hook needed) reads
+  DOCX to HTML that markdownify turns into headings, emphasis and bullets;
+  docx2txt (~0.02 MB) reads flat text; **python-docx costs 1.47 MB + lxml 8.67
+  MB = 10.14 MB** and is the only candidate that reads structure or writes a
+  `.docx` (hooks-contrib ships `hook-lxml.py` and `hook-docx.py`). The
+  recommendation — mammoth for `docx → md`, docx2txt for `docx → txt`,
+  python-docx + lxml as the price of `md → docx` — is recorded, **nothing DOCX
+  ships in 3.3** (full measurements in `research/phase3-documents/REPORT-docx.md`
+  and DECISIONS 2026-12-23).
+
+Deliberate limits:
+
+- **HTML output stays Markdown's.** `html` is written only by
+  `MarkdownConverter`; the HTML input lands on the other side of the family,
+  so `.html` → `.html` does not exist in the matrix.
+- **HTML → TXT is not offered.** The HTML row offers `md` only; text extraction
+  from HTML would be a second walk nobody asked for.
+- **One page size, one still per page.** A PDF's pages are rasterised at the
+  same scale 2 and the same ceiling; there is no per-page target format, and
+  pages are not collated into a contact sheet.
+- **DOCX, EPUB, ODT and RTF inputs are still out.** #51 asked for the DOCX
+  survey, not the conversion; EPUB/ODT/RTF were never surveyed.
 
 ## Non-Goals
 
@@ -501,8 +546,9 @@ round-tripped a pipe table cleanly in the probe. Nothing here is scheduled.
   whole other dependency class; Phase 3.1 refuses rather than emitting nothing
 - **A faithful PDF → Markdown round-trip** — 3.2 reconstructs structure
   best-effort from geometry; PDF was never markup
-- **Document formats beyond Markdown and PDF until 3.3** (DOCX, HTML, EPUB, ODT,
-  RTF) — the phase is scoped to the two formats with a clean, permissive path
+- **DOCX, EPUB, ODT and RTF conversions** — the 3.3 survey prices DOCX input
+  at 0.16 MB (mammoth) and DOCX output at 10.14 MB (python-docx + lxml); neither
+  ships, and EPUB/ODT/RTF remain unscheduled
 - Cloud/online conversion features — app must work fully offline
 - macOS/Linux installers in v1.0 — Windows only initially
 - Batch folder processing — single/multiple file selection only
@@ -520,6 +566,7 @@ round-tripped a pipe table cleanly in the probe. Nothing here is scheduled.
 3. **As a general consumer**, I want a simple, beautiful interface that works offline so I can convert files without internet access or privacy concerns.
 4. **As a general consumer**, I want to see conversion progress so I know when my files are ready.
 5. **As a general consumer**, I want to turn a Markdown note into a PDF I can send someone, and pull the text out of a PDF I was given — without uploading either to a website.
+6. **As a general consumer**, I want every page of a PDF turned into its own image, and an HTML page converted back to Markdown, with each file landing on the row it came from.
 
 ## Success Criteria
 
@@ -652,8 +699,8 @@ round-tripped a pipe table cleanly in the probe. Nothing here is scheduled.
 - [x] A PDF with no text layer reports "no text found" and writes nothing; a
       broken PDF reports rather than crashes; nothing is left behind either way
 - [x] PDF → image works for every image target via the existing Pillow pipeline,
-      first page only, through the image converter declaring `pdf` as an input
-      (no second writer for `png`)
+      through the image converter declaring `pdf` as an input (no second writer
+      for `png`); one file per page since 3.3
 - [x] The rasterised page is a temp file and is cleaned up on success, failure
       and cancel — the same rule as video → stills
 - [x] `txt` keeps a single writer: the family is split into `MarkdownConverter`
@@ -685,3 +732,26 @@ round-tripped a pipe table cleanly in the probe. Nothing here is scheduled.
       and all seven UI checks are green
 - [ ] **One manual desktop run** proves the real `PrintToPdfAsync` round-trip and
       records the md → PDF → md result — no headless run can start WebView2
+
+## Phase 3.3 acceptance criteria
+
+- [x] A dependency survey for DOCX exists in the Phase 3.0 style: measured
+      unpacked size, licence, in-process acceptability, packaging hook status
+      (`research/phase3-documents/REPORT-docx.md`, summarised in Phase 3.3 above)
+- [x] `ConversionResult` expresses N outputs per input without breaking the
+      row-mapping contract, and there are tests for a partially-failed batch
+      (`ConversionResult.outputs` is `(input, outputs)`; a multi-page PDF beside
+      a broken one in `tests/test_image_converter.py`)
+- [x] Multi-page PDF → images emits one file per page, named deterministically
+      (`report-page-1.png` …), with the row UI showing all of them
+      (`scripts/ui/check-outputs.js`)
+- [x] HTML input round-trips to markdown with tables intact
+      (`tests/test_documents_converter.py`, against the rendered `tables.md`
+      corpus)
+- [x] 3.1's "first page only" limit is removed from the PRD and the UI text in
+      the same change that makes it untrue (the PRD's 3.1 section, the
+      conversion table and the limits list; the UI never had the copy, and the
+      image converter's docstring now describes per-page output)
+- [x] `uv run pytest tests/ -q` (331 passed, and 331 in the Linux-shaped run
+      with printing unavailable), `node scripts/check-frontend.js` and all
+      eight UI checks are green

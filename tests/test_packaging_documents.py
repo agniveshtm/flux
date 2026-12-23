@@ -123,3 +123,23 @@ def test_the_renderer_is_imported_inside_a_function_only() -> None:
         "documents.py imports mistune outside a function; the gate must answer "
         "with find_spec so the renderer stays off the startup path"
     )
+
+
+def test_the_html_reader_is_imported_inside_a_function_only() -> None:
+    """markdownify and its BeautifulSoup parser must be reachable by analysis.
+
+    Same rule as mistune: a literal in-function import is what lets PyInstaller
+    collect the package and its parser. A dynamic import would compile, pass
+    every conversion test in a checkout, and leave the frozen build offering a
+    `.html` row that then cannot convert.
+    """
+    source = DOCUMENTS.read_text(encoding="utf-8")
+
+    for module in ("markdownify", "bs4"):
+        assert _import_lines_outside_functions(source, module) == [], (
+            f"documents.py imports {module} outside a function; the gate must "
+            "answer with find_spec so the reader stays off the startup path"
+        )
+    assert 'find_spec("markdownify")' in source, (
+        "the HTML reader's gate must probe markdownify without importing it"
+    )

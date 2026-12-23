@@ -46,7 +46,7 @@ flowchart LR
 | Method | Arguments | Returns | Errors |
 |--------|-----------|---------|--------|
 | `convert` | `{ files: { name, size, type, path }[], targetFormat: string, options?: { outputDir: string, quality?: number, dither?: boolean, icoSizes?: number[] } }` | `{ jobId: string }` | `VALIDATION_ERROR`, `UNSUPPORTED_FORMAT` |
-| `getProgress` | `{ jobId: string }` | `{ status: 'pending'\|'running'\|'complete'\|'error', progress: 0-100, outputPaths?: string[], outputs?: { input: string, output: string }[], error?: string }` | `NOT_FOUND` |
+| `getProgress` | `{ jobId: string }` | `{ status: 'pending'\|'running'\|'complete'\|'error', progress: 0-100, outputPaths?: string[], outputs?: { input: string, outputs: string[] }[], error?: string }` | `NOT_FOUND` |
 | `cancel` | `{ jobId: string }` | `{ cancelled: boolean }` | `NOT_FOUND`, `ALREADY_COMPLETE` |
 | `getSupportedFormats` | — | `{ input: string[], output: string[], kinds: Record<format, 'image'\|'video'\|'audio'>, targets: Record<input, format[]>, rings: { image: format[], video: format[], audio: format[] } }` — the single source of truth for the UI's conversion matrix *and* the donut's ring grouping (GIF appears in both image and video; the audio targets form the audio ring) | — |
 | `pickFiles` | `{ multiple?: boolean }` | `{ paths: string[] }` | `CANCELLED` |
@@ -171,12 +171,15 @@ artifact is a Windows installer - so anywhere else it returns
 
 ### Matching outputs to rows
 
-A batch that partially fails reports fewer outputs than inputs, so `outputPaths`
-alone cannot be zipped with the request rows by position — that shifted every
-output after a failure onto the wrong row. `ConversionResult.outputs` carries
-`(input, output)` pairs, `getProgress` forwards them as
-`{ input, output }[]`, and the frontend matches on the input path. Rows with no
-matching output are the ones that failed and are shown as such.
+A batch that partially fails reports fewer inputs than were requested, so
+`outputPaths` alone cannot be zipped with the request rows by position — that
+shifted every output after a failure onto the wrong row. `ConversionResult.outputs`
+carries one `(input, outputs)` entry per input that produced anything —
+`outputs` is a list because one input can write several files (a multi-page PDF
+is one image per page) — `getProgress` forwards the groups as
+`{ input, outputs: string[] }[]`, and the frontend matches on the input path:
+the row keeps the whole list (`file.outputPaths`) and lists every file it wrote.
+Rows with no matching entry are the ones that failed and are shown as such.
 
 ## Converter Interface (Phases 1–3: images, video/audio, documents)
 
@@ -188,9 +191,9 @@ from typing import Callable, Optional
 
 @dataclass
 class ConversionResult:
-    output_paths: list[str]
     errors: list[str]
-    outputs: list[tuple[str, str]]   # (input, output) for each success
+    outputs: list[tuple[str, list[str]]]   # (input, outputs) per input that wrote anything
+    # output_paths is a property: every file, flat, derived from outputs
 
 class BaseConverter(ABC):
     @property
@@ -313,8 +316,8 @@ two: it declares its outputs, the registry picks the writer, and
 `supported_targets_by_input` derives the matrix. Nothing in the plumbing is
 document-aware.
 
-Phase 3.0 shipped the Markdown half; 3.1 added PDF input. Markdown → PDF and
-PDF → Markdown are 3.2:
+Phase 3.0 shipped the Markdown half, 3.1 added PDF input, 3.2 added Markdown →
+PDF and PDF → Markdown, and 3.3 added HTML input and per-page output:
 
 ```
 .md/.markdown ── mistune ──► HTML (escaped, CSS inlined)        ── shipped
@@ -323,8 +326,10 @@ PDF → Markdown are 3.2:
                                       (hidden 2nd window)        ── shipped, desktop-only
 
 .pdf ── pypdfium2 textpage ──► TXT                              ── shipped
-     ── pypdfium2 page.render(scale=2) ──► PIL ──► image pipeline ── shipped
+     ── pypdfium2 page.render(scale=2) ──► PIL ──► image pipeline ── shipped (one file per page, 3.3)
      ── pypdfium2 text objects ──► font size / font name ──► MD  ── shipped
+
+.html/.htm ── markdownify over <body> ──► MD                    ── shipped (3.3)
 ```
 
 The families share nothing but the batch loop in `convert_files()`: markdown is
@@ -341,21 +346,29 @@ Rules this pipeline has to keep:
   the frozen bundle without a renderer or without `pdfium.dll`. Both facts are
   pinned by tests.
 - **One writer per output format — so the family splits by output, not input.**
-  `ConverterRegistry.register()` raises on a duplicate format, and `txt` has two
-  legitimate producers: the Markdown walk and PDF text extraction. Hence
-  `MarkdownConverter` (md → html) and `PlainTextConverter` (md, pdf → txt). The
-  user-facing matrix is unchanged, and the alternative — per-pair routing in the
-  registry — would change the matrix rule for image, video and audio too
-  (DECISIONS 2026-12-12).
+  `ConverterRegistry.register()` raises on a duplicate format, and `txt` and
+  `md` each have two legitimate producers: the Markdown walk / HTML reader on
+  one side, PDF text extraction and HTML conversion on the other. Hence
+  `MarkdownConverter` (md → html, pdf), `PlainTextConverter` (md, pdf → txt) and
+  `ToMarkdownConverter` (pdf, html → md). The user-facing matrix is unchanged,
+  and the alternative — per-pair routing in the registry — would change the
+  matrix rule for image, video and audio too (DECISIONS 2026-12-12).
 - **PDF → image is an extra input, not a second writer.** The image converter
   declares `pdf` the way it already declares `VIDEO_INPUT_FORMATS`: it
-  rasterises page 1 to a temp PNG and runs the ordinary Pillow path, so quality,
+  rasterises every page and runs the ordinary Pillow path, so quality,
   transparency and ICO sizes apply to a page exactly as to a photo.
-- **One input row, one output.** `ConversionResult.outputs` holds one
-  `(input, output)` pair per input, and that pairing is what maps a finished
-  file back onto its row (`output_paths` is shorter whenever a file fails). So
-  PDF → image converts the **first page**; one-image-per-page needs a contract
-  change and is deferred (DECISIONS 2026-12-12).
+- **One input row, a list of outputs.** `ConversionResult.outputs` holds one
+  `(input, outputs)` entry per input, and the input key is what maps a finished
+  file back onto its row (`output_paths` is shorter than the request whenever a
+  file fails, so the list is grouped rather than flat). A multi-page PDF writes
+  one image per page — `report-page-1.png`, `report-page-2.png` …; a one-page
+  PDF keeps its plain name. Pages are rendered and encoded one at a time, and a
+  page that fails takes the earlier pages back (DECISIONS 2026-12-23).
+- **HTML input is the way back to Markdown.** `markdownify` converts only the
+  `<body>` (the head is title and stylesheet, not content) with a small
+  converter for task-list checkboxes; the derived matrix gives an `.html`/
+  `.htm` row `md` and nothing else. It is gated like the other document
+  libraries and imported inside a function, so PyInstaller collects it.
 - **Text output invents nothing; Markdown output is inference.** `pdf → txt`
   returns the PDF's own text layer in page order and nothing else. `pdf → md`
   reconstructs what the page says — headings from font size, bold/italic from
@@ -367,20 +380,22 @@ Rules this pipeline has to keep:
   verified by hand on a desktop. What the suite pins is everything around it:
   the HTML handed over, the print stylesheet's rules, failure handling, and the
   capability gate.
-- **`md` is written by one converter and offered to none.** `PdfConverter`
-  writes Markdown; a `.md` row never lists it back (a file is never a target of
-  itself), and `MarkdownConverter` writes `pdf` as the print of its own HTML.
+- **`md` is written by one converter and offered to none.** `ToMarkdownConverter`
+  writes Markdown from a PDF or HTML; a `.md` row never lists it back (a file
+  is never a target of itself), and `MarkdownConverter` writes `pdf` as the
+  print of its own HTML.
 - **Raw HTML is escaped.** `mistune` passes `<script>` through by default, and
   the app rendering a converted document in its own webview would be script
   execution with `FluxAPI` bound. Converted documents are files on disk, never
   loaded into the shell.
 - **Temp files always go.** The rasterised page is unlinked on success, failure
   and cancel, the rule video → stills already follows.
-- **Rings are derived, not listed.** `supported_output_rings` currently starts
-  from a literal `{"image": [], "video": []}`; a third ring means deriving the
-  set from the registered converters' `kind`.
-- **Capability gating is the same gate.** No `pypdfium2`/`mistune`, no document
-  formats, and the app is what it was before the phase.
+- **Rings are derived, not listed.** `supported_output_rings` derives the ring
+  set from the registered converters' `kind` (plus each converter's
+  `also_video_outputs`), so a fourth ring is a registration side effect rather
+  than a literal to edit.
+- **Capability gating is the same gate.** No `pypdfium2`/`mistune`/`markdownify`,
+  no document formats, and the app is what it was before the phase.
 
 ### Runtime dependencies
 
@@ -393,6 +408,7 @@ The app's runtime dependencies are deliberately minimal (Architecture decision 3
 | `pywebview` | Desktop shell | Platform backend resolved at runtime |
 | `mistune` | Markdown parse → HTML / AST | Phase 3.0. 0.25 MB on disk, **42 KB in the frozen bundle** (PYZ-compressed, plugin modules included). BSD-3. Capability-gated, and imported lazily — the gate answers with `find_spec`. |
 | `pypdfium2` | PDF text extraction, page rasterisation | 8.14 MB of payload (7.5 MB of it `pdfium.dll`, collected by `hook-pypdfium2_raw`). BSD-3 over Apache-2.0 PDFium. Imported lazily in `documents.py` and `image_converter.py`, gated with `find_spec`. |
+| `markdownify` | HTML input → Markdown | Phase 3.3. 0.09 MB MIT plus BeautifulSoup (0.39 MB) and soupsieve (0.22 MB); pure Python, no spec collection needed. Imported lazily in `documents.py`, gated with `find_spec`. |
 
 **In-process third-party code is a licence boundary, not just a size one.**
 `ffmpeg` is GPLv3 and stays a *subprocess* (argv and pipes), so the GPL reaches
@@ -460,7 +476,7 @@ flux/
 │   │   ├── video_converter.py  # FFmpegVideoConverter (MP4/WebM/MKV/MOV/AVI)
 │   │   ├── audio_converter.py  # FFmpegAudioConverter (MP3/WAV/AIFF/Opus from clips)
 │   │   ├── documents.py        # GFM rendering, PDF text, PDF -> Markdown inference
-│   │   ├── documents_converter.py  # MarkdownConverter (md -> html/pdf), PlainTextConverter, PdfConverter (pdf -> md)
+│   │   ├── documents_converter.py  # MarkdownConverter (md -> html/pdf), PlainTextConverter (md/pdf -> txt), ToMarkdownConverter (pdf/html -> md)
 │   │   ├── pdf_print.py        # HTML -> PDF through WebView2's PrintToPdfAsync
 │   │   └── updater.py         # GitHub release check + installer download
 │   ├── assets/                 # favicons, logos

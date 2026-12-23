@@ -23,6 +23,8 @@ from importlib.util import find_spec
 # name - the same relationship `jpg`/`jpeg` has in the image converter.
 MARKDOWN_INPUT_FORMATS = ("md", "markdown")
 PDF_INPUT_FORMATS = ("pdf",)
+# .html and its old three-letter spelling .htm are one format read the same way.
+HTML_INPUT_FORMATS = ("html", "htm")
 
 # HTML is the rich rendering of Markdown, so only the Markdown converter writes
 # it. Plain text is a *different operation* with a different set of inputs - the
@@ -30,9 +32,9 @@ PDF_INPUT_FORMATS = ("pdf",)
 # converter; `txt` can only have one writer (see the ADR of 2026-12-12).
 MARKDOWN_OUTPUT_FORMATS = ("html",)
 TEXT_OUTPUT_FORMATS = ("txt",)
-# Markdown as an *output* only: reconstructed from a PDF. A `.md` row never
-# offers it back, because a file is never a target of itself.
-MARKDOWN_FROM_PDF_OUTPUT_FORMATS = ("md",)
+# Markdown as an *output* only: inferred from a PDF, converted from HTML. A
+# `.md` row never offers it back, because a file is never a target of itself.
+MARKDOWN_SOURCE_OUTPUT_FORMATS = ("md",)
 
 # Tables, strikethrough, task lists and footnotes are the parts of GitHub
 # Flavored Markdown a README or a notes file actually uses, and mistune ships
@@ -54,6 +56,49 @@ def pdf_available() -> bool:
         return find_spec("pypdfium2") is not None
     except (ImportError, ValueError):
         return False
+
+
+def html_reader_available() -> bool:
+    """Whether HTML can be read into Markdown in this build.
+
+    `markdownify` does the walk; BeautifulSoup is its parser and arrives with
+    it. Gated like every other document library: a build without it simply
+    offers no `.html` row instead of failing at conversion time.
+    """
+    try:
+        return find_spec("markdownify") is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def html_to_markdown(source: Path) -> str:
+    """Reconstruct Markdown from an HTML document, pipe tables included.
+
+    `markdownify` converts the body: headings become ATX, lists keep their
+    markers, code stays fenced, and a `<table>` comes back as a pipe table.
+    Only the body is read - a `<head>` carries the document title and the
+    stylesheet, neither of which is content a reader wrote.
+
+    Task-list checkboxes get their own converter: markdownify drops a bare
+    `<input>` and a task list is not a bullet without its `[x]`/`[ ]`.
+    """
+    import markdownify
+    from bs4 import BeautifulSoup
+
+    soup = BeautifulSoup(
+        source.read_text(encoding="utf-8-sig", errors="replace"), "html.parser"
+    )
+    body = soup.body or soup
+
+    class _Converter(markdownify.MarkdownConverter):
+        def convert_input(self, el, text, parent_tags):  # noqa: N802 - API name
+            if el.get("type") == "checkbox":
+                return "[x] " if el.has_attr("checked") else "[ ] "
+            return super().convert_input(el, text, parent_tags)
+
+    text = _Converter(heading_style="ATX", bullets="-", wrap=False).convert(str(body))
+    lines = [line.rstrip() for line in text.strip().splitlines()]
+    return "\n".join(lines) + "\n"
 
 
 def pdf_to_text(source: Path) -> str:

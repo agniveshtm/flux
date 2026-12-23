@@ -83,7 +83,7 @@ const mockSupportedFormats = {
   input: ['jpg', 'jpeg', 'png', 'webp', 'ico', 'gif', 'avif', 'heic', 'heif',
     'mp4', 'mov', 'mkv', 'avi', 'webm', 'm4v', 'wmv', 'flv',
     'mpg', 'mpeg', 'mts', 'm2ts', 'ts', '3gp', 'ogv',
-    'md', 'markdown', 'pdf'],
+    'md', 'markdown', 'pdf', 'html', 'htm'],
   output: [
     'jpg', 'png', 'webp', 'ico', 'gif', 'avif', 'heic',
     'mp4', 'webm', 'mkv', 'mov', 'avi', 'mp3', 'wav', 'aiff', 'opus',
@@ -135,9 +135,9 @@ const mockSupportedFormats = {
     'mpg', 'mpeg', 'mts', 'm2ts', 'ts', '3gp', 'ogv'],
   // The document rows of `input`, listed separately for the same reason as
   // videoInputs: the matrix builder below has to know which inputs are
-  // documents. Mirrors flux.services.documents.MARKDOWN_INPUT_FORMATS, and
-  // grows when PDF lands; pinned by tests/test_formats.py.
-  documentInputs: ['md', 'markdown', 'pdf'],
+  // documents. Mirrors flux.services.documents.MARKDOWN_INPUT_FORMATS,
+  // PDF_INPUT_FORMATS and HTML_INPUT_FORMATS; pinned by tests/test_formats.py.
+  documentInputs: ['md', 'markdown', 'pdf', 'html', 'htm'],
 };
 
 // The mock's input->target matrix, the shape FluxAPI.getSupportedFormats()
@@ -162,12 +162,16 @@ mockSupportedFormats.input.forEach((input) => {
   // A target appears only when the converter that writes it also reads this
   // input, which is the registry's pairing rule. Markdown rows offer the two
   // document targets and nothing else; a PDF row offers plain text (the PDF's
-  // text layer) plus every image target, because its first page is rasterised
-  // and becomes an ordinary still. No still or clip row offers HTML: rendering
-  // an image to HTML would be a "<img src>" page, not a conversion.
+  // text layer) and Markdown plus every image target, because each page is
+  // rasterised and becomes an ordinary still; an HTML row converts back to
+  // Markdown and nothing else. No still or clip row offers HTML: rendering an
+  // image to HTML would be a "<img src>" page, not a conversion.
   const kinds = mockSupportedFormats.kinds;
   const isPdf = input === 'pdf';
-  const documentTargets = isPdf ? ['md', 'txt'] : ['html', 'pdf', 'txt'];
+  const isHtml = input === 'html' || input === 'htm';
+  const documentTargets = isHtml
+    ? ['md']
+    : (isPdf ? ['md', 'txt'] : ['html', 'pdf', 'txt']);
   mockSupportedFormats.targets[input] = mockSupportedFormats.output.filter((out) => {
     if (out === key) return false;
     const kind = kinds[out];
@@ -248,10 +252,17 @@ mockSupportedFormats.input.forEach((input) => {
         job.completed = completed;
         // Browser-dev rows carry no filesystem path, so the row key falls back
         // to the filename - see applyOutputs in main.js, which matches on the
-        // same key.
+        // same key. A PDF converted to an image is one file per page, and the
+        // mock shows three so the row has several outputs to list.
+        const stem = file.name.replace(/\.[^.]+$/, '');
+        const isPdfImage = /\.pdf$/i.test(file.name)
+          && mockSupportedFormats.kinds[targetFormat] === 'image';
+        const outputs = isPdfImage
+          ? [1, 2, 3].map((page) => `/mock/output/${stem}-page-${page}.${targetFormat}`)
+          : [`/mock/output/${stem}.${targetFormat}`];
         job.outputs.push({
           input: file.path || file.name,
-          output: `/mock/output/${file.name.replace(/\.[^.]+$/, '')}.${targetFormat}`,
+          outputs,
         });
         if (completed === totalFiles) {
           job.status = 'complete';

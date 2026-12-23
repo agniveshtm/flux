@@ -28,15 +28,19 @@ from flux.services import (
     FFmpegAudioConverter,
     FFmpegVideoConverter,
     MarkdownConverter,
-    PdfConverter,
     PillowImageConverter,
     PlainTextConverter,
+    ToMarkdownConverter,
     UpdateError,
     UpdateInfo,
     Updater,
 )
 from flux.services.ffmpeg import NO_WINDOW_FLAGS, VIDEO_INPUT_FORMATS, locate_ffmpeg
-from flux.services.documents import MARKDOWN_INPUT_FORMATS, PDF_INPUT_FORMATS
+from flux.services.documents import (
+    HTML_INPUT_FORMATS,
+    MARKDOWN_INPUT_FORMATS,
+    PDF_INPUT_FORMATS,
+)
 
 
 @dataclass
@@ -48,9 +52,11 @@ class _Job:
     status: str = "pending"
     progress: int = 0
     output_paths: list[str] = field(default_factory=list)
-    # (input, output) pairs, so the frontend can match each output to the row
-    # that produced it instead of guessing by list position.
-    outputs: list[tuple[str, str]] = field(default_factory=list)
+    # (input, outputs) per input that produced anything, so the frontend can
+    # match every output to the row that made it - an input can write several
+    # files (one per page of a multi-page PDF) instead of guessing by list
+    # position.
+    outputs: list[tuple[str, list[str]]] = field(default_factory=list)
     error: str | None = None
 
 
@@ -120,12 +126,12 @@ class FluxAPI:
         # Python library rather than an external binary, but they declare no
         # formats without one, so a build missing the renderer (or the PDF
         # reader) stays a two-kind app and its document ring never appears.
-        # Two converters because `txt` has two producers and only one writer is
-        # allowed per output format: HTML comes from Markdown, TXT from Markdown
-        # or a PDF.
+        # Three converters because `txt` and `md` each have two producers and
+        # only one writer is allowed per output format: HTML comes from
+        # Markdown, TXT from Markdown or a PDF, MD from a PDF or HTML.
         registry.register(MarkdownConverter())
         registry.register(PlainTextConverter())
-        registry.register(PdfConverter())
+        registry.register(ToMarkdownConverter())
         return registry
 
     def attach_window(self, window: Any) -> None:
@@ -298,8 +304,8 @@ class FluxAPI:
                 response["outputPaths"] = list(job.output_paths)
             if job.outputs:
                 response["outputs"] = [
-                    {"input": input_path, "output": output_path}
-                    for input_path, output_path in job.outputs
+                    {"input": input_path, "outputs": list(output_paths)}
+                    for input_path, output_paths in job.outputs
                 ]
             if job.error:
                 response["error"] = job.error
@@ -485,7 +491,7 @@ class FluxAPI:
                 # (same reasoning as .avif in the preview map).
                 "Image files (*.jpg;*.jpeg;*.png;*.webp;*.ico;*.gif;*.avif;*.heic;*.heif)",
                 "Video files (*.mp4;*.mov;*.mkv;*.avi;*.webm;*.m4v;*.wmv;*.flv;*.mpg;*.mpeg;*.mts;*.m2ts;*.ts;*.3gp;*.ogv)",
-                "Document files (*.md;*.markdown;*.pdf)",
+                "Document files (*.md;*.markdown;*.pdf;*.html;*.htm)",
             ),
         )
         # Single-select yields a bare string while multi-select yields a tuple:
@@ -605,7 +611,14 @@ class FluxAPI:
     # error on a perfectly good file. The map is only about what the UI draws:
     # it grants no access, and every suffix here is one the converters accept.
     _PREVIEW_ICON_KINDS = {
-        **{f".{fmt}": "document" for fmt in (*MARKDOWN_INPUT_FORMATS, *PDF_INPUT_FORMATS)},
+        **{
+            f".{fmt}": "document"
+            for fmt in (
+                *MARKDOWN_INPUT_FORMATS,
+                *PDF_INPUT_FORMATS,
+                *HTML_INPUT_FORMATS,
+            )
+        },
         ".mp3": "audio",
         ".wav": "audio",
         ".aiff": "audio",
@@ -1078,8 +1091,8 @@ class FluxAPI:
                 "progress": job.progress,
                 "outputPaths": list(job.output_paths),
                 "outputs": [
-                    {"input": input_path, "output": output_path}
-                    for input_path, output_path in job.outputs
+                    {"input": input_path, "outputs": list(output_paths)}
+                    for input_path, output_paths in job.outputs
                 ],
                 "error": job.error,
             }

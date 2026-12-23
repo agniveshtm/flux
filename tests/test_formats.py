@@ -30,6 +30,7 @@ from pathlib import Path
 from flux.converter import ConverterRegistry, normalize_format
 from flux.services.audio_converter import mp3_quality, opus_bitrate
 from flux.services.documents import (
+    HTML_INPUT_FORMATS,
     MARKDOWN_INPUT_FORMATS,
     MARKDOWN_OUTPUT_FORMATS,
     PDF_INPUT_FORMATS,
@@ -37,7 +38,7 @@ from flux.services.documents import (
 )
 from flux.services.documents_converter import (
     MarkdownConverter,
-    PdfConverter,
+    ToMarkdownConverter,
     PlainTextConverter,
 )
 from flux.services.ffmpeg import (
@@ -91,7 +92,7 @@ def _available_document_outputs() -> list[str]:
     engine - so this is the union of what they actually offer.
     """
     offered: set[str] = set()
-    for converter in (MarkdownConverter(), PlainTextConverter(), PdfConverter()):
+    for converter in (MarkdownConverter(), PlainTextConverter(), ToMarkdownConverter()):
         offered |= set(converter.supported_output_formats)
     return [fmt for fmt in DOCUMENT_OUTPUT_FORMATS if fmt in offered]
 
@@ -99,7 +100,7 @@ def _available_document_outputs() -> list[str]:
 def _available_document_inputs() -> list[str]:
     """The document rows this build can convert, in the mock's order."""
     offered: list[str] = []
-    for converter in (MarkdownConverter(), PlainTextConverter(), PdfConverter()):
+    for converter in (MarkdownConverter(), PlainTextConverter(), ToMarkdownConverter()):
         for fmt in converter.supported_input_formats:
             if fmt not in offered:
                 offered.append(fmt)
@@ -218,6 +219,8 @@ def test_frontend_mock_matches_backend_formats() -> None:
         inputs = [item for item in inputs if item not in MARKDOWN_INPUT_FORMATS]
     if "pdf" not in document_inputs:
         inputs = [item for item in inputs if item not in PDF_INPUT_FORMATS]
+    if "html" not in document_inputs:
+        inputs = [item for item in inputs if item not in HTML_INPUT_FORMATS]
     missing_documents = set(DOCUMENT_OUTPUT_FORMATS) - set(document_outputs)
     outputs = [item for item in outputs if item not in missing_documents]
 
@@ -321,6 +324,7 @@ def test_picker_offers_every_supported_input_format() -> None:
         *VIDEO_INPUT_FORMATS,
         *MARKDOWN_INPUT_FORMATS,
         *PDF_INPUT_FORMATS,
+        *HTML_INPUT_FORMATS,
     ):
         assert f"*.{fmt}" in patterns, f"pickFiles filter is missing *.{fmt}"
 
@@ -350,6 +354,21 @@ def test_a_pdf_row_offers_markdown_text_and_stills_but_never_html() -> None:
     if "pdf" in _available_document_outputs():
         expected_md.add("pdf")
     assert set(targets["md"]) == expected_md
+
+
+def test_an_html_row_offers_markdown_and_nothing_else() -> None:
+    """HTML input is the way back to Markdown, not a second rendering step.
+
+    The converter that reads HTML writes `md`, so the derived matrix gives the
+    row exactly that one target: no html (a file is never a target of itself),
+    no PDF, no stills - a page of markup is not a picture.
+    """
+    targets = FluxAPI().getSupportedFormats()["targets"]
+
+    for fmt in HTML_INPUT_FORMATS:
+        assert set(targets[fmt]) == {"md"}, f"{fmt} row offers {targets[fmt]}"
+    # The Markdown row still offers HTML: the pair is one-way only by direction.
+    assert "html" in targets["md"]
 
 
 def test_image_inputs_are_previewable_and_video_inputs_get_a_frame() -> None:

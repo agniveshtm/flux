@@ -5,6 +5,7 @@ description = "flux - A Webview app built for file conversions."
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+    "markdownify>=1.2.4",
     "mistune>=3.4.0",
     "pillow>=13.0.0",
     "pillow-heif>=1.9.0",

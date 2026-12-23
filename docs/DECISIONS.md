@@ -595,5 +595,49 @@
   preserve leading spaces. **The real print needs one manual desktop run** -
   it is an unchecked acceptance criterion, not a claim.
 
+## 2026-12-23 — One input writes many outputs; HTML reads back; DOCX stays a survey
+
+- **Decision:** `ConversionResult.outputs` becomes `(input, outputs)` — one entry
+  per input, holding every file it wrote — with `output_paths` derived from it,
+  and the bridge/row UI carry the same grouping. A multi-page PDF becomes **one
+  image per page**, named `report-page-1.png`, `report-page-2.png` …, with a
+  one-page PDF keeping its plain `report.png`. HTML and HTM become document
+  inputs read back to Markdown with `markdownify`, through the same
+  md-writing converter, renamed `ToMarkdownConverter` because its inputs are no
+  longer PDF-only. DOCX is **surveyed, not implemented**.
+- **Alternatives:** keeping one `(input, output)` pair and adding a side-channel
+  list (exactly the "smuggling a list into `outputs`" the 2026-12-12 decision
+  refused); a page-number option that still writes one file per input; adding
+  DOCX input in the same subphase; a hand-rolled OOXML reader/writer.
+- **Why one-to-many is the contract change, once:** the `(input, output)` pair
+  existed to put results back on the right row, and the row only needs the
+  *input* key — so the value beside it becomes a list instead of a second
+  channel. Video, audio and the single-output document converters report a
+  one-element list; the image converter is the first writer that reports
+  several. Pages are rendered and encoded one at a time, so a long PDF holds
+  one page's pixels, and a failure on a later page unlinks the earlier pages —
+  a failed row still leaves nothing behind (revises 2026-12-12's "first page
+  only").
+- **Why `markdownify`:** 0.09 MB MIT plus BeautifulSoup (0.39 MB) and soupsieve
+  (0.22 MB) — the probe round-tripped the rendered `tables.md` corpus to a pipe
+  table intact, and the conversion reads only `<body>` (the head is title and
+  CSS, not content) with a five-line converter for task-list checkboxes. The
+  derived matrix gives `.html`/`.htm` rows `md` and nothing else.
+- **Why DOCX stays a survey:** measured on this machine — mammoth 0.15 MB +
+  cobble 0.01 MB (BSD-2, pure Python, no hook needed) reads DOCX into HTML that
+  markdownify turns into headings, emphasis and bullets; docx2txt (~0.02 MB)
+  reads flat text; **python-docx costs 1.47 MB + lxml 8.67 MB = 10.14 MB**, the
+  only candidate that reads structure or writes a `.docx` (hooks-contrib ships
+  `hook-lxml.py` and `hook-docx.py`). `md → docx` is the next document
+  decision, not a free addition.
+- **Consequence:** `markdownify` joins the runtime dependencies (the document
+  family's third library, gated like the others with an in-function literal
+  import); `PdfConverter` is now `ToMarkdownConverter`; the bridge sends
+  `outputs: [{input, outputs: [...]}]` and a finished row lists every file it
+  wrote; `scripts/ui/check-outputs.js` is the eighth UI check; the PRD's
+  "first page only" limit is gone in the same change that made it untrue. The
+  surveyed DOCX numbers live in the PRD Phase 3.3 section and
+  `research/phase3-documents/REPORT-docx.md`.
+
 
 
