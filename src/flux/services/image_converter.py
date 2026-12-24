@@ -11,6 +11,7 @@ from PIL import Image, ImageOps, features
 from flux.converter import BaseConverter, ConversionResult, UnsupportedFormatError, normalize_format, reserve_unique_output
 from flux.services.documents import PDF_INPUT_FORMATS, pdf_available
 from flux.services.ffmpeg import (
+    INPUT_PROTOCOL_ARGS,
     NO_WINDOW_FLAGS,
     VIDEO_INPUT_FORMATS,
     locate_ffmpeg,
@@ -125,6 +126,26 @@ _ANIMATED_GIF_FPS = 15
 _GIF_TRANSPARENT_MASK_LUT = [
     255 if value <= _GIF_TRANSPARENCY_THRESHOLD else 0 for value in range(256)
 ]
+
+# Ceilings on what one animated source may ask this converter to hold in memory.
+#
+# _save_animated_gif keeps every frame as its own paletted copy until the single
+# save() that writes them all, so the frame count and the frames' pixel count
+# are both an allocation the *file* chooses: a few thousand frames at 1000x1000
+# is roughly a gigabyte retained, which takes the app with it. Both numbers come
+# from the input, so both are bounded - the same reasoning as the PDF page clamp
+# (_PDF_RENDER_SCALE), which likewise bounds a size the file gets to claim.
+#
+# Where they differ is what happens at the ceiling. A render scale is a
+# resolution choice, so clamping a poster-sized page still writes the whole
+# page; truncating an animation would silently drop the part of the animation
+# the user asked to convert. So hitting either ceiling fails that one file with
+# an explicit error, which the batch reports by name like any other failure.
+_ANIMATED_GIF_MAX_FRAMES = 200
+# 200 frames of 1000x1000 is the largest shape this admits: 200 MB of retained
+# paletted frames, and generous for anything a screen recorder or a chat app
+# produces.
+_ANIMATED_GIF_MAX_PIXELS = 200_000_000
 
 
 class PillowImageConverter(BaseConverter):
@@ -342,6 +363,11 @@ class PillowImageConverter(BaseConverter):
         The temp file is created up front so the name exists on every
         platform, then ffmpeg -y overwrites it; on any failure it is removed
         here so a failed conversion never leaves an empty file behind.
+
+        The input is a local video as far as the extension check knows, but
+        ffmpeg probes content to choose a demuxer, so the protocol whitelist
+        goes ahead of -i (INPUT_PROTOCOL_ARGS) to keep a playlist hidden in the
+        file from being fetched as URLs.
         """
         ffmpeg = locate_ffmpeg()
         if ffmpeg is None:
@@ -360,6 +386,7 @@ class PillowImageConverter(BaseConverter):
                     "-hide_banner",
                     "-loglevel", "error",
                     "-y",
+                    *INPUT_PROTOCOL_ARGS,
                     "-i", str(source),
                     "-frames:v", "1",
                     str(frame_path),
@@ -468,6 +495,10 @@ class PillowImageConverter(BaseConverter):
         the bar moves from out_time ticks against the Duration on stderr.
         The caller's contract for this path: a cancelled encode has already
         removed its partial output by the time this returns.
+
+        The input is whitelisted to the local filesystem ahead of -i
+        (INPUT_PROTOCOL_ARGS) for the same reason as the frame extraction
+        above: the demuxer is chosen by content, not by the extension.
         """
         ffmpeg = locate_ffmpeg()
         if ffmpeg is None:
@@ -511,6 +542,7 @@ class PillowImageConverter(BaseConverter):
             "-stats_period", "0.25",
             "-progress", "pipe:1",
             "-y",
+            *INPUT_PROTOCOL_ARGS,
             "-i", str(source),
             "-vf", filter_chain,
             "-loop", "0",
@@ -720,14 +752,36 @@ class PillowImageConverter(BaseConverter):
         Frame durations and disposal methods are carried across per frame -
         Pillow accepts both as lists - because losing them is what makes a
         converted animation stutter or freeze.
+
+        Both the frame count and the accumulated pixel count are bounded
+        (see _ANIMATED_GIF_MAX_FRAMES / _ANIMATED_GIF_MAX_PIXELS): every frame
+        is retained until the one save() below, so an input that claims enough
+        frames or enough pixels is an allocation the file chose. Over either
+        ceiling this raises rather than truncating - a gif quietly missing half
+        its frames is a worse answer than a failed file.
         """
         total = int(getattr(image, "n_frames", 1) or 1)
+        if total > _ANIMATED_GIF_MAX_FRAMES:
+            raise RuntimeError(
+                f"this animation has {total} frames; a GIF conversion holds at "
+                f"most {_ANIMATED_GIF_MAX_FRAMES}"
+            )
+
         frames: list[Image.Image] = []
         durations: list[int] = []
         disposals: list[int] = []
+        pixels = 0
 
         for index in range(total):
             image.seek(index)
+            # Counted before the frame is quantized, so a huge source fails
+            # before its pixels are allocated rather than after.
+            pixels += image.width * image.height
+            if pixels > _ANIMATED_GIF_MAX_PIXELS:
+                raise RuntimeError(
+                    "this animation's frames add up to more pixels than a GIF "
+                    f"conversion holds ({_ANIMATED_GIF_MAX_PIXELS})"
+                )
             durations.append(cls._frame_duration_ms(image))
             disposals.append(cls._frame_disposal(image))
             frames.append(cls._gif_palette_image(ImageOps.exif_transpose(image), options))

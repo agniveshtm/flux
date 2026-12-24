@@ -129,6 +129,18 @@ VIDEO_INPUT_FORMATS = (
     "wmv", "flv", "mpg", "mpeg", "mts", "m2ts", "ts", "3gp", "ogv",
 )
 
+# The options every input a converter opens has to carry.
+#
+# ffmpeg picks a demuxer by probing *content*, not by the extension the caller
+# checked: a file named clip.mp4 whose bytes are an HLS playlist is opened by
+# the HLS demuxer, which then fetches the segment URLs the playlist names - a
+# media file pointing Flux's ffmpeg at an attacker's host (blind SSRF/beacon).
+# -protocol_whitelist is an input option, so it belongs immediately before -i
+# and applies to that one input; pinning it to `file` means a URL named inside
+# the input can resolve on the local filesystem and nowhere else. Every input
+# Flux opens is a local path, so nothing legitimate is lost.
+INPUT_PROTOCOL_ARGS: tuple[str, ...] = ("-protocol_whitelist", "file")
+
 # Probe results, keyed by the binary they came from: (path, mtime_ns, size).
 #
 # The key is what makes this a cache rather than a liability. Every capability
@@ -536,6 +548,18 @@ CANCEL_GRACE_SECONDS = 10.0
 # still running past this has ignored the polite request.
 _QUIT_GRACE_SECONDS = 2.0
 
+# How much of ffmpeg's stderr one run retains.
+#
+# The log has to be drained for the whole run - a reader that stopped draining
+# would block ffmpeg on a full pipe and cancel would never reach it - but the
+# only consumer is error_from_stderr, which reads the last diagnostic line.
+# Retaining the whole log is therefore a per-conversion allocation whose size
+# the input chooses: a crafted file makes ffmpeg repeat a warning per frame and
+# the list grows for the length of the encode. A few hundred lines is orders of
+# magnitude more than the tail reader looks at, and bounded regardless of how
+# long the run is.
+_STDERR_TAIL_LINES = 200
+
 
 def parse_out_time(block: str) -> float | None:
     """Elapsed encode time in seconds from an -progress line, or None.
@@ -724,6 +748,11 @@ def run_ffmpeg(
             for raw_line in proc.stderr:
                 text = raw_line.decode("utf-8", errors="replace")
                 stderr_lines.append(text)
+                # Only the tail is kept (see _STDERR_TAIL_LINES); the log is
+                # still drained line by line, so nothing blocks the pipe.
+                overflow = len(stderr_lines) - _STDERR_TAIL_LINES
+                if overflow > 0:
+                    del stderr_lines[:overflow]
                 if state["duration"] is None:
                     duration = parse_duration(text)
                     if duration is not None:

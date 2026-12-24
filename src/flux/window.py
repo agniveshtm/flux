@@ -35,7 +35,12 @@ from flux.services import (
     UpdateInfo,
     Updater,
 )
-from flux.services.ffmpeg import NO_WINDOW_FLAGS, VIDEO_INPUT_FORMATS, locate_ffmpeg
+from flux.services.ffmpeg import (
+    INPUT_PROTOCOL_ARGS,
+    NO_WINDOW_FLAGS,
+    VIDEO_INPUT_FORMATS,
+    locate_ffmpeg,
+)
 from flux.services.documents import (
     DOCX_INPUT_FORMATS,
     HTML_INPUT_FORMATS,
@@ -685,6 +690,12 @@ class FluxAPI:
                 # -ss before -i is a fast input seek. 1s avoids the usual
                 # black/title first frame; 0s is the fallback for short clips.
                 "-ss", seek,
+                # A crafted container can name sub-resources (an HLS playlist,
+                # a concat demuxer list) and ffmpeg would fetch them, so the
+                # input is restricted to the `file` protocol. It applies to
+                # the input, hence before -i (INPUT_PROTOCOL_ARGS is the same
+                # pair every converter splats ahead of its own -i).
+                *INPUT_PROTOCOL_ARGS,
                 "-i", str(file_path),
                 # One frame, no audio, fitted inside an edge x edge box with
                 # the aspect ratio preserved. Both dimensions are capped, so a
