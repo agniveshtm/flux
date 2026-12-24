@@ -94,6 +94,101 @@ def test_remote_images_are_not_embedded_and_relative_ones_are() -> None:
     assert "[image: tracker]" in remote
 
 
+def test_degenerate_url_forms_cannot_smuggle_a_remote_image() -> None:
+    """Issue #57: a guard that only knows `http://` is not a guard.
+
+    Browsers normalise `http:/host` and `http:host` to `http://host` per WHATWG
+    URL parsing, so each of these was a live `<img>` pointing at the tracker.
+    """
+    for url in (
+        "http:/tracker.example/p.png",
+        "http:tracker.example/p.png",
+        "https:/tracker.example/p.png",
+        "//tracker.example/p.png",
+        "\\/tracker.example/p.png",
+        "\\\\tracker.example\\p.png",
+        "/tracker.example/p.png",
+    ):
+        html = render_html(f"![tracker]({url})\n", "t")
+        assert "tracker.example" not in html, f"{url} leaked into the output"
+        assert "<img" not in html, f"{url} stayed a live image"
+        assert "[image: tracker]" in html, f"{url} lost its alt text"
+
+    # A non-network scheme never becomes a live src either, even though mistune's
+    # own protocol filter is the only thing that used to stand in its way.
+    script = render_html("![x](javascript:alert(1))\n", "t")
+    assert "<img" not in script and "javascript:" not in script
+    assert "[image: x]" in script
+
+    # A Windows drive path is shaped exactly like a `c:` scheme, so it is alt
+    # text too - mistune already refused to emit it as a src, so no image is
+    # lost that was working before.
+    drive = render_html("![x](C:\\Users\\me\\p.png)\n", "t")
+    assert "<img" not in drive
+    assert "[image: x]" in drive
+
+    # A `data:` URI cannot phone home, but it is rejected all the same: one rule
+    # with no allowlist is what makes the guard auditable.
+    inline = render_html("![x](data:image/png;base64,AAAA)\n", "t")
+    assert "<img" not in inline
+    assert "base64" not in inline
+    assert "[image: x]" in inline
+
+
+def test_local_image_urls_stay_live_images() -> None:
+    # The other half of the contract in #57: none of these has a scheme or a
+    # leading slash, so none can resolve to a network fetch, and turning them
+    # into text would break every README with a picture in it.
+    for url in (
+        "images/a.png",
+        "./a.png",
+        "../a.png",
+        "a.png",
+        "#anchor",
+        "a.png?v=2",
+        "images/a.png#frag",
+    ):
+        html = render_html(f"![shot]({url})\n", "t")
+        assert f'<img src="{url}"' in html, f"{url} stopped being a live image"
+
+
+def test_image_guards_hold_through_reference_links_and_entities() -> None:
+    # mistune decodes entity and backslash escapes in a destination before the
+    # renderer sees it, and reference definitions take the same path - so the
+    # predicate has to be looking at the decoded URL, not the markup.
+    for payload in (
+        "![tracker][r]\n\n[r]: http:/tracker.example/p.png\n",
+        "![tracker](http&#58;//tracker.example/p.png)\n",
+        "![tracker](&sol;&sol;tracker.example/p.png)\n",
+    ):
+        html = render_html(payload, "t")
+        assert "tracker.example" not in html, f"{payload!r} leaked into the output"
+        assert "[image: tracker]" in html
+
+
+def test_the_guard_strips_c0_controls_the_way_a_browser_does() -> None:
+    # WHATWG URL parsing removes leading/trailing C0 controls and spaces and
+    # strips tabs/newlines anywhere before reading the scheme. `.strip()` alone
+    # leaves `\x01` in place, so `\x01http://host` used to pass the guard; the
+    # predicate now applies both browser steps. Tested on the predicate
+    # directly because mistune refuses control characters in a destination
+    # before the renderer is ever called - the guard must not depend on that.
+    from flux.services.documents import _is_remote_image
+
+    for url in (
+        "\x01http://host/x.png",
+        "\x00//host/x.png",
+        "\x1f/tracker.example/p.png",
+        "http&#9;://host/x.png",
+        " \x0bhttp://host/x.png",
+    ):
+        assert _is_remote_image(url) is True, f"{url!r} passed the guard"
+
+    # The stripping must not swallow a legitimate relative path or filename.
+    for url in ("images/a.png", "./a.png", "#anchor", "a.png?v=2"):
+        assert _is_remote_image(url) is False, f"{url!r} was blocked"
+
+
 def test_a_relative_image_path_survives_the_text_export() -> None:
     # The text export carries the alt text and nothing of the picture markup.
     text = render_text(_corpus("elements.md"))

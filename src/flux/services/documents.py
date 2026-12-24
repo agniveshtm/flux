@@ -17,6 +17,7 @@ import re
 import unicodedata
 from dataclasses import dataclass
 from importlib.util import find_spec
+from urllib.parse import unquote
 
 # .md is the everyday extension; .markdown is the unabbreviated one some editors
 # still write. Both are the same format, and `md` is the canonical output-style
@@ -233,12 +234,75 @@ def render_html(source: str, title: str, base_dir: Path | None = None) -> str:
     return _HTML_DOCUMENT.format(title=html.escape(title), base=base, body=body)
 
 
-# Schemes that make an image a network fetch when the exported file is opened.
-_REMOTE_IMAGE_PREFIXES = ("http://", "https://", "//")
+# A scheme as WHATWG spells it: a letter, then scheme characters, then a colon.
+# The colon may not be preceded by `/`, `?` or `#` (none is in the character
+# class), so this only matches a colon sitting in the scheme position.
+_URL_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*:")
+
+# WHATWG URL parsing strips ASCII tab and newline from anywhere in the input
+# before it looks for the scheme, so a browser reads `ht<tab>tp://host` as
+# `http://host`. It also removes leading and trailing C0 controls and spaces
+# (U+0000-U+0020) - `.strip()` alone would leave `\x01` in place, and a browser
+# would not. Both steps run here for the same reason.
+_URL_IGNORED = re.compile(r"[\t\n\r]")
+_C0_AND_SPACE = "".join(chr(code) for code in range(0x21))
 
 
 def _is_remote_image(url: object) -> bool:
-    return str(url).strip().lower().startswith(_REMOTE_IMAGE_PREFIXES)
+    """Whether an image URL must not be emitted as a live ``<img>``.
+
+    The test is scheme-aware, not prefix-literal. Matching only ``http://``,
+    ``https://`` and ``//`` let the degenerate spellings through: browsers
+    normalise ``http:/host`` and ``http:host`` to ``http://host`` per WHATWG URL
+    parsing, so ``![x](http:/tracker.example/p.png)`` stayed a live ``<img>``
+    and the exported file fetched the tracker the moment it was opened.
+
+    A URL is therefore unsafe when it starts with a slash (either spelling) or
+    carries a scheme before the first ``/``, ``?`` or ``#``. What survives is
+    exactly the set of relative references that cannot become a network fetch:
+
+    * live images: ``a.png``, ``images/a.png``, ``./a.png``, ``../a.png``,
+      ``a.png?v=2``, ``#anchor`` — no colon precedes their first separator;
+    * alt text: ``http://host``, ``http:/host``, ``https:/x``, ``http:host``,
+      ``//host/x.png`` (protocol-relative — a UNC share under ``file:``),
+      ``/x.png`` (resolves against the filesystem root, never the folder the
+      user's images live in), the backslash spellings ``\\/host/x.png`` and
+      ``\\\\host\\x.png``, and every non-network scheme such as ``javascript:``.
+
+    The leading-slash test runs on the percent-decoded URL as well, because
+    mistune quotes the destination before the renderer sees it: a leading
+    backslash arrives as ``%5C`` and would slip past a test of the raw string.
+    Decoding is deliberately *not* applied to the scheme test — an encoded colon
+    is not a colon to a URL parser, so ``http%3A//host`` really is a relative
+    filename and stays a live image.
+
+    Two judgement calls, both settled towards the safe side:
+
+    * A Windows drive path — ``C:\\x.png`` or ``C:/x.png`` — is shaped exactly
+      like scheme ``c:`` and so becomes alt text, even though it is a local file
+      the user may well own. Nothing is given up by that: mistune's own protocol
+      filter already refuses a drive-letter src and writes ``#harmful-link``, so
+      the image was a broken one before this guard ever saw it. Relative Windows
+      paths (``images\\a.png``) are untouched, which is how a document on disk
+      actually refers to its pictures.
+    * ``data:`` URIs are rejected too, though they cannot phone home. One rule
+      with no allowlist is what makes this auditable, and a conformance test can
+      pin it; if a document ever needs an inline base64 image back, that is a
+      deliberate change of this function, not a hole left open now.
+    """
+    text = _URL_IGNORED.sub("", str(url)).strip(_C0_AND_SPACE)
+    # mistune decodes character entities and backslash escapes in a destination
+    # before the renderer sees it, but that is a parser detail and not something
+    # the guard should stand on: `http&#58;//host` is `http://host` to a browser
+    # whichever side of the parse it is read from. An entity can also smuggle a
+    # tab or a leading control, so the two WHATWG steps run again afterwards.
+    text = html.unescape(text)
+    text = _URL_IGNORED.sub("", text).strip(_C0_AND_SPACE)
+    if not text:
+        return False
+    if text[0] in "/\\" or unquote(text)[:1] in {"/", "\\"}:
+        return True
+    return _URL_SCHEME.match(text) is not None
 
 
 def _html_renderer():
@@ -251,6 +315,12 @@ def _html_renderer():
     home, so a remote image becomes its alt text, visibly marked as an image
     that was not embedded. A relative path is left alone: it is a local file the
     user already has, and it costs nothing.
+
+    `_is_remote_image` is the only gate on the URL, and this override is the only
+    place the URL is seen, so it is the single fix. mistune's own protocol filter
+    is no substitute: it admits anything whose scheme is on its safe list, which
+    a degenerate `http:/host` still is, and it is the reason the guard has to
+    judge the shape of the URL itself rather than trust the destination.
 
     `escape=True` stays on the renderer, which is why it is constructed here
     rather than passed to `create_markdown` — an explicit renderer instance owns
