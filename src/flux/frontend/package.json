@@ -1,0 +1,8 @@
+{
+  "name": "flux-frontend",
+  "private": true,
+  "description": "Build-only manifest: pins the Tailwind CLI that compiles assets/app.css. Nothing here is imported at runtime - the app serves the committed CSS.",
+  "devDependencies": {
+    "tailwindcss": "3.4.19"
+  }
+}

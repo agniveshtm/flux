@@ -42,7 +42,7 @@ from flux.services.ffmpeg import (
 from flux.services.audio_converter import FFmpegAudioConverter
 from flux.services.image_converter import PillowImageConverter
 from flux.services.video_converter import FFmpegVideoConverter
-from flux.window import FluxAPI
+from flux.window import FluxAPI, _remember_selected_paths
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 VENDORED_FFMPEG = REPO_ROOT / "vendor" / "ffmpeg.exe"
@@ -370,7 +370,12 @@ def test_real_video_input_gets_a_poster_frame_preview(real_clip: Path) -> None:
     broken filter chain or a bad seek fallback fails here rather than in the
     app.
     """
-    result = FluxAPI().getFilePreview(str(real_clip), {"maxEdge": 64})
+    api = FluxAPI()
+    # The preview bridge only reads files the user chose this session; record
+    # the clip the way pickFiles/drop delivery do, since this test is about
+    # the ffmpeg frame, not about the picker.
+    _remember_selected_paths(api, [str(real_clip)])
+    result = api.getFilePreview(str(real_clip), {"maxEdge": 64})
 
     assert "dataUrl" in result, result
     prefix, _, payload = result["dataUrl"].partition(",")
@@ -398,7 +403,11 @@ def test_real_portrait_video_preview_respects_both_dimensions(
     )
     assert proc.returncode == 0, proc.stderr
 
-    result = FluxAPI().getFilePreview(str(portrait), {"maxEdge": 100})
+    api = FluxAPI()
+    # Same admission as the picker gives a row above: the clip is the test's
+    # own fixture, so it is recorded rather than picked through a dialog.
+    _remember_selected_paths(api, [str(portrait)])
+    result = api.getFilePreview(str(portrait), {"maxEdge": 100})
 
     assert "dataUrl" in result, result
     _, _, payload = result["dataUrl"].partition(",")

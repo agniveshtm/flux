@@ -23,7 +23,9 @@ from PIL.IcoImagePlugin import IcoImageFile
 from flux.converter import UnsupportedFormatError
 from pdf_fixture import write_pdf
 
+import flux.services.image_converter as image_converter_module
 from flux.services.image_converter import (
+    _ANIMATED_GIF_MAX_FRAMES,
     _PDF_RENDER_MAX_EDGE,
     OUTPUT_FORMATS,
     PillowImageConverter,
@@ -409,6 +411,58 @@ def test_static_gif_does_not_gain_frames(
 
     with Image.open(output) as result:
         assert getattr(result, "n_frames", 1) == 1
+
+
+def test_an_animation_over_the_frame_ceiling_is_refused(
+    tmp_path: Path, converter: PillowImageConverter
+) -> None:
+    """The frame count is an allocation the input chooses, so it is bounded.
+
+    _save_animated_gif holds every frame as its own paletted copy until the one
+    save(), so a few thousand frames at 1000x1000 is about a gigabyte retained.
+    Over the ceiling that one file fails with an explicit error the batch
+    reports - and leaves nothing behind - rather than truncating the animation
+    the user asked to convert, or taking the app down with it.
+    """
+    frames = _ANIMATED_GIF_MAX_FRAMES + 6
+    source = _write_animation(
+        tmp_path / "long.gif",
+        ["red", "blue"] * (frames // 2),
+        [40] * frames,
+    )
+
+    result = converter.convert(
+        [str(source)], str(tmp_path), "gif", {}, lambda a, b: None, Event()
+    )
+
+    assert not result.outputs
+    assert result.errors and "frames" in result.errors[0], result.errors
+    assert [path.name for path in tmp_path.iterdir()] == ["long.gif"]
+
+
+def test_an_animation_over_the_pixel_ceiling_is_refused(
+    tmp_path: Path, converter: PillowImageConverter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Frames alone are not the bound: a few enormous ones allocate the same.
+
+    The ceiling is on accumulated pixels for that reason - 200 frames of
+    4000x4000 would be 3.2 GB of retained copies - and it is checked before the
+    frame is quantized, so the pixels that trip it are never allocated. The
+    ceiling is monkeypatched down to stand in for a source that large, since
+    writing such a gif to test against is the allocation under test.
+    """
+    monkeypatch.setattr(image_converter_module, "_ANIMATED_GIF_MAX_PIXELS", 1000)
+    source = _write_animation(
+        tmp_path / "big.gif", ["red", "green", "blue", "yellow"], [100] * 4
+    )
+
+    result = converter.convert(
+        [str(source)], str(tmp_path), "gif", {}, lambda a, b: None, Event()
+    )
+
+    assert not result.outputs
+    assert result.errors and "pixels" in result.errors[0], result.errors
+    assert [path.name for path in tmp_path.iterdir()] == ["big.gif"]
 
 
 # --- AVIF -------------------------------------------------------------------

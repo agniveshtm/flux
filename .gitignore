@@ -12,6 +12,10 @@ wheels/
 # Virtual environments
 .venv
 
+# npm install tree for the pinned Tailwind CLI (package-lock.json is committed;
+# node_modules is rebuilt by `npm ci`, never committed)
+node_modules/
+
 # Mimocode
 .mimocode
 

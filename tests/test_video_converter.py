@@ -157,6 +157,17 @@ if "-frames:v" in args:
 print("Duration: 00:00:02.00, start: 0.000000, bitrate: 1000 kb/s",
       file=sys.stderr, flush=True)
 
+if mode == "stderr_flood":
+    # A crafted input can make ffmpeg repeat a warning for the whole run, so
+    # the log's length is the file's choice. The pump has to keep draining it -
+    # a stalled reader blocks ffmpeg on a full pipe - while retaining only a
+    # bounded tail, and the diagnosis printed last is still what comes out.
+    for index in range(5000):
+        print("[flood] line %d %s" % (index, "x" * 200), file=sys.stderr)
+    print(output + ": Invalid data found when processing input",
+          file=sys.stderr, flush=True)
+    sys.exit(1)
+
 # A video -> GIF encode: the caller hands a real animated template, so the
 # output is a file the test can open and check frame count on. It still
 # reports one in-file tick first, so the progress mapping gets exercised.
@@ -1171,6 +1182,44 @@ def test_failed_encode_surfaces_the_diagnostic_line(
     # The diagnosis, not the stats chatter before it.
     assert "Invalid data found" in result.errors[0]
     assert not (outdir / "clip.mp4").exists()
+
+
+def test_a_stderr_flood_keeps_a_bounded_tail_and_the_diagnosis(
+    fake_ffmpeg: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The retained log is a bounded tail, and the tail error still comes out.
+
+    ffmpeg repeats per-frame chatter for as long as the encode runs, so keeping
+    the whole log is a per-conversion allocation the input sizes - and the only
+    reader, error_from_stderr, looks at the last diagnostic line. Intercepting
+    the hand-off is what makes the bound observable from outside run_ffmpeg;
+    the returned message is what the user is actually shown.
+    """
+    monkeypatch.setenv("FAKE_FFMPEG_MODE", "stderr_flood")
+    retained: list[list[str]] = []
+    real_error_from_stderr = ffmpeg_module.error_from_stderr
+
+    def recorder(lines: list[str], exit_code: int) -> str:
+        retained.append(list(lines))
+        return real_error_from_stderr(lines, exit_code)
+
+    monkeypatch.setattr(ffmpeg_module, "error_from_stderr", recorder)
+
+    clip = _make_clip(tmp_path)
+    outdir = tmp_path / "out"
+    outdir.mkdir()
+
+    result = _convert(FFmpegVideoConverter(), [str(clip)], outdir)
+
+    assert not result.outputs
+    assert len(result.errors) == 1, result.errors
+    assert "Invalid data found" in result.errors[0]
+
+    assert len(retained) == 1, retained
+    assert len(retained[0]) == ffmpeg_module._STDERR_TAIL_LINES, (
+        f"a 5000-line flood retained {len(retained[0])} lines"
+    )
+    assert "line 0 " not in retained[0][0], "the oldest lines should be gone"
 
 
 def test_command_shape_matches_the_reported_flags(

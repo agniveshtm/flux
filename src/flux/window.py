@@ -9,6 +9,8 @@ import tempfile
 import threading
 import time
 import uuid
+import weakref
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -35,7 +37,12 @@ from flux.services import (
     UpdateInfo,
     Updater,
 )
-from flux.services.ffmpeg import NO_WINDOW_FLAGS, VIDEO_INPUT_FORMATS, locate_ffmpeg
+from flux.services.ffmpeg import (
+    INPUT_PROTOCOL_ARGS,
+    NO_WINDOW_FLAGS,
+    VIDEO_INPUT_FORMATS,
+    locate_ffmpeg,
+)
 from flux.services.documents import (
     DOCX_INPUT_FORMATS,
     HTML_INPUT_FORMATS,
@@ -86,6 +93,51 @@ def _first_path(value: Any) -> str | None:
     """The usable path from a dialog selection, or None when nothing was picked."""
     paths = _dialog_paths(value)
     return paths[0] if paths else None
+
+
+def _selection_key(path: Any) -> str:
+    """Canonical form of a path for the per-session "the user chose this" set.
+
+    The page hands a preview request back the path string Python gave it, but
+    not necessarily byte-identical: Windows paths are case-insensitive and the
+    dialog, a drop delivery and the page can disagree on case or separators.
+    normcase folds both; abspath/expanduser make relative and ~-prefixed forms
+    comparable. Deliberately lexical - no filesystem access - so the check stays
+    cheap on every row's request and still answers for a file deleted since it
+    was picked.
+    """
+    return os.path.normcase(os.path.abspath(os.path.expanduser(str(path))))
+
+
+# Files the user picked or dropped this session, per FluxAPI instance: the
+# access set getFilePreview checks against.
+#
+# It deliberately lives at module level rather than as an attribute of FluxAPI.
+# pywebview's bridge only *lists* non-underscore functions
+# (webview/util.py get_functions skips names starting with "_"), but
+# js_bridge_call falls back to a plain getattr chain on the api object for ANY
+# function name the page sends - so a method on the object, underscored or not,
+# is callable from script and could widen the set itself. A module function is
+# not an attribute of the api object at all. The WeakKeyDictionary ties each
+# set to its instance's lifetime, and the lock guards it because bridge calls
+# and drop delivery arrive on different threads.
+_SELECTED_PATHS: weakref.WeakKeyDictionary[Any, set[str]] = weakref.WeakKeyDictionary()
+_SELECTED_LOCK = threading.Lock()
+
+
+def _remember_selected_paths(api: Any, paths: Iterable[str]) -> None:
+    """Record paths the user chose; getFilePreview refuses everything else."""
+    with _SELECTED_LOCK:
+        selected = _SELECTED_PATHS.setdefault(api, set())
+        for path in paths:
+            if isinstance(path, str) and path.strip():
+                selected.add(_selection_key(path))
+
+
+def _was_selected(api: Any, path: str) -> bool:
+    """Whether the user picked or dropped `path` through this bridge instance."""
+    with _SELECTED_LOCK:
+        return _selection_key(path) in _SELECTED_PATHS.get(api, ())
 
 
 class FluxAPI:
@@ -178,6 +230,12 @@ class FluxAPI:
                             }
                         )
                 if delivered:
+                    # The page resolves the dropped rows against these paths
+                    # and re-requests their previews, so they are user-chosen
+                    # too and are admitted before they are announced.
+                    _remember_selected_paths(
+                        self, [entry["path"] for entry in delivered]
+                    )
                     self._emit_dropped_paths(delivered)
             except Exception:
                 # Never let a drop-delivery problem break the drop itself.
@@ -471,6 +529,19 @@ class FluxAPI:
         return {"ok": True, "outputDir": value}
 
 
+    # --- session file selection ---------------------------------------------
+    #
+    # A row exists because the user picked or dropped its file, so that choice
+    # is also the only filesystem access getFilePreview is allowed to perform.
+    # Without it the suffix allowlist below is the whole boundary, and a script
+    # running in the page could read every image and video the account can
+    # reach by naming its path. Every place a user supplies a path goes through
+    # the module-level _remember_selected_paths (see there for why it is not a
+    # method): pickFiles records the dialog result and the drop listener
+    # records the paths pywebview delivers. Nothing else needs to: convert()
+    # and pickOutputDir() do not create rows, and an output path is never
+    # previewed (the row keeps previewing its input).
+
     def pickFiles(self, multiple: bool | dict[str, Any] = True) -> dict[str, Any]:
         if isinstance(multiple, dict):
             multiple = bool(multiple.get("multiple", True))
@@ -500,6 +571,10 @@ class FluxAPI:
         paths = _dialog_paths(selection)
         if not paths:
             return self._error("CANCELLED", "File selection was cancelled.")
+
+        # The rows the page builds from this answer get previews, so the
+        # dialog result is what admits them to the preview bridge.
+        _remember_selected_paths(self, paths)
 
         # Report name/size alongside the paths so the UI can render rows with
         # real sizes. A JS File object cannot be passed to Python: pywebview's
@@ -572,16 +647,20 @@ class FluxAPI:
     # high enough to be no protection against a legitimately huge photo.
     _PREVIEW_MAX_PIXELS = 40_000_000
 
-    # Read a file and return it as a base64 data URL for preview rendering.
+    # Read a file the user picked or dropped this session and return it as a
+    # base64 data URL for preview rendering.
     #
     # `options` may be {"maxEdge": int} to bound the longest edge (default
-    # _PREVIEW_THUMB_MAX_EDGE; values <= 0 mean "as stored"). The image is
-    # decoded and re-encoded at that size, so what crosses the bridge is a few
-    # KB rather than the whole file.
+    # _PREVIEW_THUMB_MAX_EDGE; values <= 0 mean "as stored", positive values are
+    # held to _PREVIEW_FULL_MAX_EDGE). The image is decoded and re-encoded at
+    # that size, so what crosses the bridge is a few KB rather than the whole
+    # file.
     # The only suffixes the preview bridge will read. Kept in step with the
     # image inputs (tests/test_formats.py pins both directions) because this
-    # list is a security boundary - it is what stops the page reading
-    # arbitrary local files - and because a format admitted here but not
+    # list is one half of the security boundary - the other half is the
+    # session's selection set (see _remember_selected_paths), which is what
+    # stops the page reading arbitrary local files; this half stops it reading
+    # a type Flux does not handle. And a format admitted here but not
     # there produces a preview for a file Flux then refuses to convert. .avif
     # stays even on a build without libavif: the map is static, and the path
     # is unreachable for a format the UI never admits as a row.
@@ -685,6 +764,12 @@ class FluxAPI:
                 # -ss before -i is a fast input seek. 1s avoids the usual
                 # black/title first frame; 0s is the fallback for short clips.
                 "-ss", seek,
+                # A crafted container can name sub-resources (an HLS playlist,
+                # a concat demuxer list) and ffmpeg would fetch them, so the
+                # input is restricted to the `file` protocol. It applies to
+                # the input, hence before -i (INPUT_PROTOCOL_ARGS is the same
+                # pair every converter splats ahead of its own -i).
+                *INPUT_PROTOCOL_ARGS,
                 "-i", str(file_path),
                 # One frame, no audio, fitted inside an edge x edge box with
                 # the aspect ratio preserved. Both dimensions are capped, so a
@@ -746,6 +831,19 @@ class FluxAPI:
         if not isinstance(path, str) or not path.strip():
             return self._error("VALIDATION_ERROR", "A file path is required.")
 
+        # Only files the user picked or dropped this session. The suffix
+        # allowlist below narrows which *types* may be read, but on its own it
+        # still lets a script in the page pull any image or video the account
+        # can read; the session's selection is what binds a request to a file
+        # the user actually handed Flux. Checked before the existence probe so
+        # a refusal says nothing about whether an unchosen path exists.
+        if not _was_selected(self, path):
+            return self._error(
+                "VALIDATION_ERROR",
+                "Only files selected in this session can be previewed.",
+                {"path": path},
+            )
+
         file_path = Path(path).expanduser()
         if not file_path.is_file():
             return self._error("VALIDATION_ERROR", "File does not exist.", {"path": path})
@@ -760,10 +858,11 @@ class FluxAPI:
         if icon_kind is not None:
             return {"icon": icon_kind}
 
-        # Only known image and video types: the page must not be able to read
-        # arbitrary local files (configs, documents, ...) through the preview
-        # bridge. A video is decoded by ffmpeg into one frame, so its suffix
-        # only needs to be one the converters accept.
+        # Only known image and video types: the selection gate above says which
+        # files, this allowlist says which kinds, so together the page cannot
+        # read arbitrary local files (configs, documents, ...) through the
+        # preview bridge. A video is decoded by ffmpeg into one frame, so its
+        # suffix only needs to be one the converters accept.
         if mime_type is None and not self._is_video_preview(file_path.suffix):
             return self._error(
                 "VALIDATION_ERROR",
@@ -772,11 +871,19 @@ class FluxAPI:
             )
 
         max_edge = self._PREVIEW_THUMB_MAX_EDGE
-        if isinstance(options, dict) and "maxEdge" in options:
+        if isinstance(options, dict) and options.get("maxEdge") is not None:
             try:
-                max_edge = int(options.get("maxEdge") or 0)
+                max_edge = int(options["maxEdge"])
             except (TypeError, ValueError):
                 max_edge = self._PREVIEW_THUMB_MAX_EDGE
+        # maxEdge is bridge input, so it gets the same ceiling as the video
+        # path: without it a huge value made Pillow decode and re-encode at
+        # full resolution through the bridge (the pixel count guard only
+        # bounds the source, not what is sent back). A missing or non-numeric
+        # value falls back to the thumbnail default rather than collapsing to
+        # the "as stored" branch, which is only selected by an explicit <= 0.
+        if max_edge > 0:
+            max_edge = min(max_edge, self._PREVIEW_FULL_MAX_EDGE)
 
         if mime_type is None:
             return self._video_preview(file_path, max_edge)

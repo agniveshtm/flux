@@ -25,8 +25,8 @@ jobs:
           - windows-latest
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
       - run: uv python install 3.12
       - run: uv sync
       - run: uv run pytest tests/
@@ -37,7 +37,7 @@ jobs:
     name: frontend checks (node)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # Syntax-checks every script with node --check, compiles every
       # component template with the vendored Vue build, and verifies the
       # index.html script tags match the files on disk. No dependencies:
@@ -48,10 +48,19 @@ jobs:
     name: CSS is up to date
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Install the pinned Tailwind CLI
+        # `npx --yes tailwindcss@3.4.19` pinned only the direct package: the
+        # CLI's own dependencies (postcss and friends) resolved to whatever
+        # the registry served that day, so the compiler that regenerates the
+        # committed stylesheet was not reproducible. package-lock.json pins
+        # the whole tree; --no-install then forbids npx from fetching
+        # anything the lock file did not provide.
+        working-directory: src/flux/frontend
+        run: npm ci --no-audit --no-fund
       - name: Rebuild Tailwind CSS (pinned to the committed version)
         working-directory: src/flux/frontend
-        run: npx --yes tailwindcss@3.4.19 -i ./assets/input.css -o ./assets/app.css
+        run: npx --no-install tailwindcss -i ./assets/input.css -o ./assets/app.css
       # app.css is committed and served from file://; if a rebuild changes
       # it, the committed copy is stale (or a class in a new component was
       # never compiled in).
@@ -62,7 +71,27 @@ jobs:
     name: installer script (Inno Setup)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Install the pinned Inno Setup 6
+        # Same pinned build as release.yml, so the script is checked against
+        # the compiler that actually ships the installer. windows-latest
+        # already carries an Inno Setup 6, which is why the old "install if
+        # ISCC.exe is missing" guard never installed anything.
+        shell: pwsh
+        run: |
+          $version = "6.7.4"
+          $url = "https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe"
+          $digest = "a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c"
+          $installer = Join-Path $env:RUNNER_TEMP "innosetup-$version.exe"
+          $dir = Join-Path $env:RUNNER_TEMP "InnoSetup-$version"
+          Invoke-WebRequest -Uri $url -OutFile $installer
+          $actual = (Get-FileHash -Algorithm SHA256 -Path $installer).Hash.ToLower()
+          if ($actual -ne $digest) { throw "Inno Setup installer digest mismatch: $actual" }
+          $proc = Start-Process -FilePath $installer -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/SP-","/CURRENTUSER","/NOICONS","/DIR=`"$dir`"" -Wait -PassThru
+          if ($proc.ExitCode -ne 0) { throw "Inno Setup install exited with code $($proc.ExitCode)" }
+          $iscc = Join-Path $dir "ISCC.exe"
+          if (-not (Test-Path $iscc)) { throw "ISCC.exe not found in $dir after install" }
+          Add-Content -Path $env:GITHUB_ENV -Value "ISCC_PATH=$iscc"
       # The .iss needs the onedir build (dist\flux\flux.exe) and
       # dist\ffmpeg.exe to exist in order to compile - the real binaries are
       # built/staged by release.yml. Small placeholders keep this check fast
@@ -75,12 +104,8 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist\flux\_internal | Out-Null
           Set-Content -Path dist\flux\flux.exe -Value 'placeholder' -NoNewline
           Set-Content -Path dist\ffmpeg.exe -Value 'placeholder' -NoNewline
-          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-          if (-not (Test-Path $iscc)) {
-            choco install innosetup -y --no-progress
-            $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-          }
-          if (-not (Test-Path $iscc)) { throw "ISCC.exe not found" }
+          $iscc = $env:ISCC_PATH
+          if (-not $iscc -or -not (Test-Path $iscc)) { throw "ISCC.exe not found at '$iscc'" }
           & $iscc "/DMyAppVersion=0.0.0" "installer\flux.iss"
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
           if (-not (Test-Path "dist\flux-setup-0.0.0.exe")) { throw "setup artifact was not produced" }

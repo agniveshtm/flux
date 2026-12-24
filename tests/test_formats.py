@@ -376,11 +376,12 @@ def test_html_and_docx_rows_offer_markdown_and_nothing_else() -> None:
 
 
 def test_image_inputs_are_previewable_and_video_inputs_get_a_frame() -> None:
-    # getFilePreview is an explicit allowlist, and it is also the guard that
-    # stops the page reading arbitrary local files - so it must cover every
-    # input the converters accept, no more and no less. Images get a MIME type
-    # and go through Pillow; videos must *not* get one (that would hand a clip
-    # to <img>), they go through ffmpeg for a poster frame instead.
+    # getFilePreview is an explicit allowlist - the type half of the guard;
+    # the session's selection set is the other half, deciding which files may
+    # be asked for at all - so it must cover every input the converters
+    # accept, no more and no less. Images get a MIME type and go through
+    # Pillow; videos must *not* get one (that would hand a clip to <img>),
+    # they go through ffmpeg for a poster frame instead.
     api = FluxAPI()
     for fmt in INPUT_FORMATS:
         assert api._mime_type_for(f".{fmt}") is not None, f"no preview MIME type for .{fmt}"

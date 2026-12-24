@@ -81,6 +81,7 @@ flux/
 │           ├── components/       # AppHeader, SettingsButton/SettingsPanel, UpdateBell, DropZone, FileList, FileRow, ...
 │           ├── composables/      # useFlux (bridge calls), useTheme
 │           ├── assets/           # input.css (source) + app.css (compiled, committed)
+│           ├── package.json      # pinned Tailwind CLI (dev dependency) + its lock file
 │           └── vendor/           # vue.global.prod.js
 ├── tests/                        # pytest suite (converters, matrix parity, packaging pins, updater)
 ├── flux.spec                     # PyInstaller spec → dist/flux/flux.exe (onedir)
@@ -250,8 +251,8 @@ The frontend script has no npm dependencies: it runs `node --check` over every s
 | -------------------- | --------------------------------------------------------------------------------------------- |
 | `python` (ubuntu + windows) | pytest on both platforms, plus `flux.spec` syntax                                        |
 | `frontend`           | `scripts/check-frontend.js` — syntax, template compilation, `index.html` wiring                |
-| `css`                | rebuilds Tailwind with the pinned version and fails if the committed `app.css` is stale        |
-| `installer`          | compiles `installer/flux.iss` with ISCC (placeholder exe + sidecar) and asserts the setup artifact is produced |
+| `css`                | installs the locked Tailwind CLI (`npm ci` from `package-lock.json`) and fails if rebuilding makes the committed `app.css` stale |
+| `installer`          | installs the pinned, SHA-256-verified Inno Setup and compiles `installer/flux.iss` with ISCC (placeholder exe + sidecar), asserting the setup artifact is produced |
 
 ## Installation
 

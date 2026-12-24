@@ -12,7 +12,7 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Verify tag matches pyproject.toml
         run: |
           tag_version="${GITHUB_REF_NAME#v}"
@@ -21,7 +21,7 @@ jobs:
             echo "Tag version '$tag_version' does not match pyproject.toml version '$pyproject_version'"
             exit 1
           fi
-      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
       - run: uv python install 3.12
       - run: uv sync
       - run: uv run pytest tests/
@@ -32,8 +32,8 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
       - run: uv python install 3.12
       - run: uv sync
       - name: Build executable (PyInstaller)
@@ -92,16 +92,38 @@ jobs:
           if (-not (Test-Path "dist\flux\flux.exe")) { throw "onedir build missing dist\flux\flux.exe" }
           Compress-Archive -Path "dist\flux\*" -DestinationPath "dist\flux-windows-x64.zip" -Force
           if (-not (Test-Path "dist\flux-windows-x64.zip")) { throw "portable archive was not produced" }
+      - name: Install the pinned Inno Setup 6
+        # This job holds contents: write, so the compiler that builds the
+        # setup is verified the same way the ffmpeg sidecar is. The old
+        # `choco install innosetup` was neither pinned nor verified - and the
+        # windows image already ships Inno Setup, so the "install if ISCC.exe
+        # is missing" guard meant the choco branch never ran at all and the
+        # image's copy did the compiling. Install our own build instead.
+        # Bump: version from https://jrsoftware.org/isdl.php, then the
+        # installer URL and its SHA-256 from that release's GitHub assets.
+        shell: pwsh
+        run: |
+          $version = "6.7.4"
+          $url = "https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe"
+          $digest = "a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c"
+          $installer = Join-Path $env:RUNNER_TEMP "innosetup-$version.exe"
+          $dir = Join-Path $env:RUNNER_TEMP "InnoSetup-$version"
+          Invoke-WebRequest -Uri $url -OutFile $installer
+          $actual = (Get-FileHash -Algorithm SHA256 -Path $installer).Hash.ToLower()
+          if ($actual -ne $digest) { throw "Inno Setup installer digest mismatch: $actual" }
+          # Per-user install into a private folder so the pinned compiler
+          # cannot be shadowed by the image's copy in Program Files.
+          $proc = Start-Process -FilePath $installer -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/SP-","/CURRENTUSER","/NOICONS","/DIR=`"$dir`"" -Wait -PassThru
+          if ($proc.ExitCode -ne 0) { throw "Inno Setup install exited with code $($proc.ExitCode)" }
+          $iscc = Join-Path $dir "ISCC.exe"
+          if (-not (Test-Path $iscc)) { throw "ISCC.exe not found in $dir after install" }
+          Add-Content -Path $env:GITHUB_ENV -Value "ISCC_PATH=$iscc"
       - name: Build Windows setup (Inno Setup)
         shell: pwsh
         run: |
           $version = $env:GITHUB_REF_NAME.TrimStart('v')
-          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-          if (-not (Test-Path $iscc)) {
-            choco install innosetup -y --no-progress
-            $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-          }
-          if (-not (Test-Path $iscc)) { throw "ISCC.exe not found" }
+          $iscc = $env:ISCC_PATH
+          if (-not $iscc -or -not (Test-Path $iscc)) { throw "ISCC.exe not found at '$iscc'" }
           & $iscc "/DMyAppVersion=$version" "installer\flux.iss"
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
           $setup = "dist\flux-setup-$version.exe"
@@ -132,7 +154,7 @@ jobs:
           "$digest  flux-setup-$version.exe" | Set-Content -Encoding ascii "dist\flux-setup-$version.exe.sha256"
           if (-not (Test-Path "dist\flux-setup-$version.exe.sha256")) { throw "checksum file was not produced" }
       - name: Upload the portable archive, setup, sidecar and checksum
-        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           name: Release ${{ github.ref_name }}
           tag_name: ${{ github.ref_name }}

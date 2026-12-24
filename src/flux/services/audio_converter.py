@@ -45,6 +45,7 @@ from flux.converter import (
 )
 from flux.services.ffmpeg import (
     AUDIO_OUTPUT_FORMATS,
+    INPUT_PROTOCOL_ARGS,
     VIDEO_INPUT_FORMATS,
     audio_available,
     audio_encoder_for,
@@ -205,7 +206,9 @@ class FFmpegAudioConverter(BaseConverter):
         never tries to carry a video stream into an audio-only container.
         The codec comes from the same per-target table capability gating
         reads (AUDIO_OUTPUT_ENCODERS), so the check and the command line
-        cannot drift apart.
+        cannot drift apart. The input is the local file the extension check
+        already admitted, so the protocol whitelist before -i keeps a playlist
+        hidden inside it from being fetched as URLs (INPUT_PROTOCOL_ARGS).
         """
         cmd = [
             str(ffmpeg),
@@ -215,6 +218,7 @@ class FFmpegAudioConverter(BaseConverter):
             "-stats_period", "0.25",
             "-progress", "pipe:1",
             "-y",
+            *INPUT_PROTOCOL_ARGS,
             "-i", str(source),
             "-vn",
             *audio_encode_args(target_format, options.get("quality")),

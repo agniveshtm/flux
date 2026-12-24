@@ -39,6 +39,7 @@ from flux.converter import (
     normalize_format,
 )
 from flux.services.ffmpeg import (
+    INPUT_PROTOCOL_ARGS,
     VIDEO_INPUT_FORMATS,
     VIDEO_OUTPUT_FORMATS,
     available_video_codecs,
@@ -373,6 +374,11 @@ class FFmpegVideoConverter(BaseConverter):
         container- and codec-specific is one of the three tables: the
         encoder's own CRF scale, the container's audio pairing, and its muxer
         flags (plus the HEVC sample-entry tag).
+
+        The input carries the protocol whitelist ahead of -i
+        (INPUT_PROTOCOL_ARGS): the extension check admits the file, but ffmpeg
+        chooses the demuxer by probing content, so an HLS playlist named
+        clip.mp4 would otherwise make the encode fetch its segment URLs.
         """
         cmd = [
             str(ffmpeg),
@@ -382,6 +388,7 @@ class FFmpegVideoConverter(BaseConverter):
             "-stats_period", "0.25",
             "-progress", "pipe:1",
             "-y",
+            *INPUT_PROTOCOL_ARGS,
             "-i", str(source),
             *video_encode_args(encoder, options.get("quality")),
             *video_audio_args(target_format),
