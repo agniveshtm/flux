@@ -669,5 +669,49 @@ now the survey half only. Everything else in this entry stands._
   out of the dev dependencies too. `docx → txt` is not offered; docx2txt is the
   surveyed route if a plain-text target is ever wanted.
 
+## 2026-12-24 — Security audit findings closed: local-only ffmpeg inputs, verified toolchain, pinned CI, bounded allocations, bound previews
+
+- **Decision:** the six findings from the security audit land together (#55–#60):
+  every ffmpeg argv opens its input with `-protocol_whitelist file` immediately
+  before `-i` (`INPUT_PROTOCOL_ARGS`, shared by the audio, video and image
+  converters and the video preview); `run_ffmpeg` keeps only a bounded stderr
+  tail (`_STDERR_TAIL_LINES = 200`) while still draining the pipe; the
+  animated-GIF chain caps frames (200) and total pixels (200 M) and fails the
+  file explicitly over either ceiling; the remote-image guard is scheme-aware
+  instead of a prefix list; CI downloads, SHA-256-verifies and privately
+  installs one pinned Inno Setup 6 compiler, pins every action to a 40-character
+  commit SHA, scopes `pages: write`/`id-token: write` to the deploy job only,
+  and builds the Tailwind CLI from a committed `package-lock.json`; and
+  `getFilePreview` previews only files the user picked or dropped this session,
+  with image `maxEdge` clamped to the 2048px modal ceiling.
+- **Alternatives:** pinning the demuxer to the extension (`-f`) as well as the
+  protocol whitelist — rejected: the suffix→demuxer map is lossy for this input
+  list (`m4v`, `3gp`, `mts`, `ogv` are multi-demuxer), so a wrong pin breaks
+  legitimate conversions while the whitelist alone is the complete SSRF control;
+  truncating an over-ceiling animation instead of failing it; keeping
+  `choco install innosetup` with a `--version`/`--checksum` flag; a
+  config-only allowlist for previews with no session binding.
+- **Why argv-level and structural pins:** the shipped ffmpeg 9.0.2 build
+  already defaults HLS to a `file,crypto,data` whitelist, so whether a crafted
+  file reaches the network is version-dependent — the explicit pin makes the
+  confinement ours, not ffmpeg's, and `tests/test_ffmpeg_inputs.py` walks the
+  AST so a future fifth `-i` cannot quietly omit it. The old Inno install was
+  dead code besides being unpinned: `windows-latest` already carries Inno Setup,
+  so `choco install` never ran and the image's own copy compiled the installer.
+  A preview allowlist that names suffixes still lets script in the page read
+  every image the account owns; binding to the picker/drop selection is what
+  makes the bridge's only caller the user. The recorder is a module function
+  rather than a method because pywebview's `js_bridge_call` falls back to a
+  plain `getattr` on the api object for any function name the page sends
+  (`webview/util.py`) - underscore or not - so a method on `FluxAPI` would be
+  callable from script and could widen the set itself.
+- **Consequence:** previews for a path that was never picked or dropped are
+  refused with `VALIDATION_ERROR` before the existence probe, and the suffix
+  allowlist is documented as the type half of the boundary. `.gitignore` gains
+  `node_modules/`; `src/flux/frontend/package.json` + `package-lock.json` are
+  committed and the CSS job runs `npm ci` then `npx --no-install tailwindcss`.
+  Tests 340 → 371, all three workflows parse and the pinned Tailwind rebuild
+  reproduces the committed `app.css` byte-for-byte.
+
 
 

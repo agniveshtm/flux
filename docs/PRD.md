@@ -582,7 +582,8 @@ Deliberate limits:
 - App launches in under 2 seconds on typical Windows hardware
 - Image conversions complete successfully for all supported format pairs
 - Installer size stays under 100 MB
-- Zero external network calls at runtime, except the user-visible in-app update check/download (GitHub releases)
+- Zero external network calls at runtime, except the user-visible in-app update check/download (GitHub releases). The one component that *could* fetch a URL from a file — ffmpeg, probing a media input by content — is pinned to the local `file` protocol on every input, so a crafted media file cannot make a conversion phone home either
+- Previews only read files the user picked or dropped in the current session: the preview bridge is bound to that selection, not just to a suffix allowlist
 - Light/dark theme toggle persists across sessions
 - No UI freezing during conversions (progress reported via frontend)
 - Document conversion is local-only too: a dropped `.md` or `.pdf` is never uploaded, and a converted document is never rendered in the app's own webview

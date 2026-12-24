@@ -68,8 +68,28 @@ longest edge capped at `maxEdge` (default 512px, i.e. a row thumbnail).
 (2048px) only when the fullscreen modal opens - fetching full resolution for
 every row made peak memory scale with batch size while the extra pixels were
 never displayed. `maxEdge <= 0` returns the stored bytes, still subject to the
-`_MAX_PREVIEW_BYTES` cap. Transparent images stay PNG, everything else
-re-encodes as JPEG.
+`_MAX_PREVIEW_BYTES` cap, and a positive value is clamped to
+`_PREVIEW_FULL_MAX_EDGE` (2048px) on the image path exactly as on the video
+one - `maxEdge` is bridge input, so a page cannot ask for an unbounded
+re-encode. Transparent images stay PNG, everything else re-encodes as JPEG.
+
+**Only files the user chose this session can be previewed.** The suffix
+allowlist says which *types* the bridge may read; the session's selection set
+says *which files*. `pickFiles` records the dialog result and the drop listener
+records the paths pywebview delivers, both through the module-level
+`_remember_selected_paths`; `getFilePreview` refuses anything else with
+`VALIDATION_ERROR` before the existence probe, so a refusal leaks nothing about
+whether an unchosen path exists. The recorder is deliberately **not a method on
+`FluxAPI`**: pywebview only *lists* non-underscore functions
+(`get_functions`), but `js_bridge_call` falls back to a plain `getattr` chain on
+the api object for any function name the page sends
+(`webview/util.py`), so anything callable on the instance — underscored or not —
+would be callable from page script. A module function is not an attribute of
+the api object at all; the set itself is a `WeakKeyDictionary` keyed by the
+instance, guarded by its own lock (bridge calls and drop delivery arrive on
+different threads). Paths are compared under
+`normcase(abspath(expanduser(path)))`, so case and separator differences between
+the dialog, the drop delivery and the page do not break a legitimate row.
 
 Video inputs are previewed as a poster frame: the same call runs the bundled
 ffmpeg with a fast seek one second in (`-ss` before `-i`), falls back to 00:00
@@ -85,7 +105,9 @@ tall edge past `maxEdge`; `min()` also keeps a small clip from being upscaled.
 `maxEdge` is clamped before ffmpeg starts: `<= 0` means the thumbnail default
 (512px - the image path's "as stored" has no video equivalent), and anything
 larger is held to the modal ceiling of 2048px, so a bridge caller cannot make
-ffmpeg allocate an arbitrary frame.
+ffmpeg allocate an arbitrary frame. The input is read with
+`-protocol_whitelist file` ahead of `-i`, the same rule every converter's ffmpeg
+argv follows.
 
 ### Dialog results
 
@@ -137,7 +159,13 @@ Setup installer `flux-setup-<ver>.exe`, that installer's
 `LICENSE-ffmpeg.txt` to copy next to the unzipped `flux.exe`. The setup
 bundles the whole `dist/flux/` tree and the sidecar into `{app}`; `release.yml`
 stages `dist\ffmpeg.exe` before ISCC and fails the build if the setup reaches
-the 100 MB cap. The updater downloads the **installer** -
+the 100 MB cap. The toolchain is verified like the payload: `release.yml` and
+`test.yml` download one pinned Inno Setup 6 installer, check its SHA-256 and
+install it into a private folder (the `windows-latest` image ships its own
+unpinned copy, so a fallback to that would be the same hole), and every
+`actions/*` reference is pinned to a 40-character commit SHA - only the deploy
+job on Pages carries `pages: write` and `id-token: write`. The updater
+downloads the **installer** -
 `pick_setup_asset` refuses to fall back to the portable exe - into the OS
 temp dir (`flux-update/`), streamed in chunks to a `.part` file that is
 renamed only when complete. Everything the payload supplies is validated before
@@ -241,7 +269,18 @@ class BaseConverter(ABC):
   `NO_WINDOW_FLAGS` (`CREATE_NO_WINDOW` on Windows): a windowed build has no
   console, so without it each child gets its own black window that flashes
   over the UI — once per probe at startup, once per conversion, preview and
-  cancel.
+  cancel. **Every input a converter opens carries `-protocol_whitelist file`
+  immediately before `-i`** (`INPUT_PROTOCOL_ARGS` in `ffmpeg.py`, splatted by
+  each converter and by the video preview): the extension check admits the
+  file, but ffmpeg picks its demuxer by probing *content*, so an HLS playlist
+  named `clip.mp4` would otherwise make the encode fetch the segment URLs it
+  names (blind SSRF/beacon). `run_ffmpeg` also keeps only a bounded tail of
+  ffmpeg's stderr (`_STDERR_TAIL_LINES = 200`) while still draining the pipe -
+  the sole reader is `error_from_stderr`'s last-lines diagnosis, and a crafted
+  container could otherwise make the log grow for the whole encode - and the
+  animated-GIF chain caps frames (200) and total pixels (200 M), failing the
+  file explicitly over either ceiling rather than retaining a gigabyte of
+  paletted frames.
 - **Phase 2.2**: the video converter now writes MP4, WebM, MKV, MOV and AVI,
   and `FFmpegAudioConverter` (`audio_converter.py`, kind `audio`) extracts
   MP3, WAV, AIFF and Opus (Phase 2.5) from the same containers. Codec tables
@@ -396,7 +435,11 @@ Rules this pipeline has to keep:
 - **Raw HTML is escaped.** `mistune` passes `<script>` through by default, and
   the app rendering a converted document in its own webview would be script
   execution with `FluxAPI` bound. Converted documents are files on disk, never
-  loaded into the shell.
+  loaded into the shell. The remote-image guard is scheme-aware rather than a
+  prefix list: a URL is cut down to its alt text when it starts with `/` or `\`
+  (raw or percent-decoded) or carries any scheme before the first `/`, `?` or
+  `#` — `http:/host`, `http:host` and `\\host` normalise to a network fetch in
+  a browser, so a converted Markdown file can never phone home.
 - **Temp files always go.** The rasterised page is unlinked on success, failure
   and cancel, the rule video → stills already follows.
 - **Rings are derived, not listed.** `supported_output_rings` derives the ring
@@ -570,7 +613,7 @@ runs on a server, or from a checkout where the `../src/` paths resolve.
 ## Offline Constraints
 
 - **No CDN**: Vue 3, Tailwind, and all dependencies vendored in `src/flux/frontend/`
-- **Tailwind**: Compiled via standalone CLI (`npx tailwindcss -i ... -o ...`) at build time; no Node runtime in packaged app
+- **Tailwind**: Compiled via the standalone CLI at build time (`npm ci` from the committed `src/flux/frontend/package-lock.json`, then `npx --no-install tailwindcss -i ... -o ...`) — the whole CLI tree is locked and hash-verified, not just the direct package; no Node runtime in the packaged app
 - **Vue**: Pre-built `dist/` committed; `main.py` loads `file://` path to `dist/index.html`
 - **Python deps**: Resolved via `uv` + `uv.lock`; PyInstaller bundles entire `.venv` site-packages
 - **Assets**: All icons, logos, fonts embedded in PyInstaller bundle
