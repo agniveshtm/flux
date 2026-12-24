@@ -23,6 +23,7 @@ to open .heic files with an error the release smoke test does not catch.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import sys
@@ -346,3 +347,127 @@ def test_release_workflow_ships_the_onedir_build_as_a_zip() -> None:
     )
     assert "Compress-Archive" in text, "the portable onedir folder is never zipped"
     assert "dist/flux-windows-x64.zip" in text, "the portable archive is not published"
+
+
+# --- CI supply chain (issues #56, #59) ----------------------------------------
+
+WORKFLOWS = REPO_ROOT / ".github" / "workflows"
+FRONTEND = REPO_ROOT / "src" / "flux" / "frontend"
+
+
+def _workflow(name: str) -> str:
+    return (WORKFLOWS / name).read_text(encoding="utf-8")
+
+
+def _workflow_code(name: str) -> str:
+    """A workflow without its comment lines - what the runner actually executes."""
+    lines = _workflow(name).splitlines()
+    return "\n".join(line for line in lines if not line.lstrip().startswith("#"))
+
+
+def _workflow_level_permissions(text: str) -> str:
+    """The permissions block that applies to every job (before `jobs:`)."""
+    match = re.search(r"(?ms)^permissions:\n((?:[ \t]+[^\n]*\n)+)", text)
+    assert match, "workflow has no top-level permissions block"
+    return match.group(1)
+
+
+def test_every_action_is_pinned_to_a_commit_sha() -> None:
+    """A tag is mutable; a release job holding contents: write must not trust one.
+
+    The repository already SHA-pinned two actions and digest-verified ffmpeg;
+    this pins the rule for the rest, so a `uses: actions/checkout@v4` cannot
+    come back by habit.
+    """
+    for path in sorted(WORKFLOWS.glob("*.yml")):
+        text = path.read_text(encoding="utf-8")
+        references = re.findall(r"uses:\s*([^@\s]+)@(\S+)", text)
+        assert references, f"{path.name} has no actions at all - did the scan break?"
+        for action, ref in references:
+            hex_part = ref.split("#")[0].strip()
+            assert re.fullmatch(r"[0-9a-f]{40}", hex_part), (
+                f"{path.name}: {action}@{ref} is not pinned to a 40-character "
+                "commit SHA"
+            )
+        # Every pin carries the release tag it corresponds to, so a reader (and
+        # a future dependabot bump) can tell what the SHA is.
+        for match in re.finditer(r"uses:\s*\S+@[0-9a-f]{40}\s*(#.*)?$", text, re.M):
+            assert match.group(1), f"{path.name}: a SHA pin has no `# vX` comment"
+
+
+def test_pages_deploy_privileges_live_only_on_the_deploy_job() -> None:
+    """The build job uploads a folder; only the deploy job needs to publish."""
+    text = _workflow("pages.yml")
+
+    assert "pages" not in _workflow_level_permissions(text), (
+        "pages: write is granted at workflow level, so the build job holds it"
+    )
+    assert "id-token" not in _workflow_level_permissions(text), (
+        "id-token: write is granted at workflow level"
+    )
+    deploy_at = text.index("\n  deploy:")
+    assert text.index("pages: write") > deploy_at, (
+        "pages: write must sit inside the deploy job"
+    )
+    assert text.index("id-token: write") > deploy_at, (
+        "id-token: write must sit inside the deploy job"
+    )
+
+
+def test_the_installer_toolchain_is_pinned_and_digest_verified() -> None:
+    """The compiler that builds the setup is trusted the way ffmpeg is.
+
+    The old `choco install innosetup` was unpinned and, because windows-latest
+    already carries Inno Setup, never even ran - the image's own unpinned copy
+    compiled the installer. Both workflows now download one pinned installer,
+    check its SHA-256 and install it into a private folder.
+    """
+    digests = set()
+    for name in ("release.yml", "test.yml"):
+        text = _workflow(name)
+        assert "choco install innosetup" not in _workflow_code(name), (
+            f"{name} still installs Inno Setup unpinned through chocolatey"
+        )
+        assert "Get-FileHash -Algorithm SHA256" in text, (
+            f"{name} downloads the compiler without hashing it"
+        )
+        assert "digest mismatch" in text, (
+            f"{name} never fails the job on a digest mismatch"
+        )
+        assert "ISCC.exe" in text and "ISCC_PATH" in text, (
+            f"{name} does not use the private install it just verified"
+        )
+        found = re.findall(r"innosetup-(\d+\.\d+\.\d+)\.exe", text)
+        pinned = re.findall(r'\$digest\s*=\s*"([0-9a-f]{64})"', text)
+        assert found and pinned, f"{name} lost its pinned installer version/digest"
+        digests.add(pinned[0])
+        assert f"is-{'_'.join(found[0].split('.'))}" in text, (
+            f"{name} does not pin the release tag the installer comes from"
+        )
+    assert len(digests) == 1, (
+        "release.yml and test.yml verify different Inno Setup digests; bump both"
+    )
+
+
+def test_the_css_job_installs_the_locked_tailwind_tree() -> None:
+    """`npx --yes tailwindcss@x` pinned one package and resolved the rest live."""
+    text = _workflow("test.yml")
+    assert "npx --yes tailwindcss" not in _workflow_code("test.yml"), (
+        "the CSS job still resolves Tailwind from the registry at build time"
+    )
+    assert "npm ci" in text, "the CSS job does not install from the lock file"
+    assert "npx --no-install tailwindcss" in text, (
+        "the rebuild is not restricted to the packages `npm ci` installed"
+    )
+
+    manifest = json.loads((FRONTEND / "package.json").read_text(encoding="utf-8"))
+    lock = json.loads((FRONTEND / "package-lock.json").read_text(encoding="utf-8"))
+    version = manifest["devDependencies"]["tailwindcss"].lstrip("^~")
+    locked = lock["packages"]["node_modules/tailwindcss"]
+    assert locked["version"] == version, (
+        f"package.json pins {version} but the lock resolves {locked['version']}"
+    )
+    assert locked.get("integrity"), "the locked Tailwind entry carries no integrity hash"
+    assert "node_modules" in (REPO_ROOT / ".gitignore").read_text(encoding="utf-8"), (
+        "node_modules is not ignored, so a local CSS build risks committing it"
+    )
