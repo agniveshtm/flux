@@ -725,8 +725,8 @@ dl.facts dd { margin: 0; font-family: 'SF Mono', 'Cascadia Code', Consolas, mono
           Flux is a Windows desktop converter for images, video, audio and documents -
           JPG, PNG, WebP, ICO, AVIF, GIF and HEIC; MP4, WebM, MKV, MOV and AVI with
           MP3, WAV, AIFF and Opus out; Markdown, PDF, HTML and DOCX. It runs entirely
-          on your machine: the only network request it ever makes is the optional
-          update check.
+          on your machine: the only network requests it makes are the optional
+          update check and an update you choose to download.
         </p>
         <div class="hero-actions">
           <a class="btn btn-primary" id="download-btn" href="{{DOWNLOAD_URL}}" rel="noopener">
@@ -755,7 +755,10 @@ dl.facts dd { margin: 0; font-family: 'SF Mono', 'Cascadia Code', Consolas, mono
     <div class="wrap">
       <p class="eyebrow">Promo</p>
       <h2>See it run</h2>
-      <video class="promo" controls preload="metadata" playsinline>
+      <!-- preload="none": the privacy note below promises the clip only loads
+           when you press play, and preload="metadata" would fetch the GitHub
+           asset's metadata on page load. -->
+      <video class="promo" controls preload="none" playsinline>
         <source src="https://github.com/user-attachments/assets/f1d97c9c-2196-4789-9b38-408d0b334726" type="video/mp4">
         <a href="https://github.com/user-attachments/assets/f1d97c9c-2196-4789-9b38-408d0b334726">Watch the promo video</a>
       </video>

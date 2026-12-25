@@ -386,6 +386,31 @@ def test_validate_catches_a_donut_that_drifts_from_the_registry(
     assert any("image slices" in problem for problem in problems)
 
 
+def test_validate_catches_a_reordered_ring(tmp_path: Path, payload_file: Path) -> None:
+    """The same slices in the wrong order is still a drift from the registry."""
+    out, facts = _facts(tmp_path, payload_file)
+    page = (out / "index.html").read_text(encoding="utf-8")
+    match = re.search(
+        r'(<script type="application/json" id="format-donut-data">)(.*?)(</script>)', page, re.S
+    )
+    data = json.loads(match.group(2))
+    data["kinds"]["image"]["slices"].reverse()
+    broken = page[:match.start(2)] + json.dumps(data) + page[match.end(2):]
+    problems = build_site.validate(broken, out, facts)
+    assert any("registry's order" in problem for problem in problems)
+
+
+def test_validate_catches_a_served_ring_without_its_slices(
+    tmp_path: Path, payload_file: Path
+) -> None:
+    """A JS-off reader gets the server-rendered ring, so it is checked too."""
+    out, facts = _facts(tmp_path, payload_file)
+    page = (out / "index.html").read_text(encoding="utf-8")
+    broken = page.replace('class="format-donut-hit"', 'class="format-donut-well"')
+    problems = build_site.validate(broken, out, facts)
+    assert any("served donut draws" in problem for problem in problems)
+
+
 def test_validate_catches_a_missing_donut(built) -> None:
     page, out, facts = built
     page = page.replace("format-donut-data", "format-ring-data")
@@ -459,6 +484,24 @@ def test_visible_text_ignores_style_and_script_bodies() -> None:
     assert "30 readable formats" in visible
     assert "20px" not in visible
     assert "312" not in visible
+
+
+def test_the_promo_video_does_not_load_until_played() -> None:
+    """The privacy note promises the clip only loads on play - preload must agree."""
+    template = _template()
+    video = re.search(r"<video[^>]*>", template)
+    assert video, "the promo video element is gone"
+    assert 'preload="none"' in video.group(0)
+    assert 'preload="metadata"' not in video.group(0)
+    assert "only loads when you press play" in " ".join(_visible_text(template).split())
+
+
+def test_the_hero_and_privacy_note_name_both_network_requests() -> None:
+    text = " ".join(_visible_text(_template()).split())
+    assert (
+        "the only network requests it makes are the optional update check and an "
+        "update you choose to download" in text
+    ), "the hero must not claim the update check is the only request"
 
 
 def test_the_template_does_not_fetch_github_from_the_browser() -> None:

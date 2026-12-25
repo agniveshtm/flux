@@ -622,12 +622,13 @@ labels, colours and ticks are computed once from the registry's `rings` and
 shipped as data (`<script type="application/json" id="format-donut-data">`).
 The served HTML already contains the whole image ring — wells, rims, labels,
 hit paths, hub and needle, with JPG preselected — so with JavaScript disabled
-the page still shows a complete, correct ring. The template's script only
-swaps classes, attributes and the caption; it builds nodes with
-`createElementNS` and never touches `innerHTML`. The slices are focusable
-(`role="option"`, `tabindex="0"`, Enter/Space select), the puck is a real
-`<button>`, and `prefers-reduced-motion` turns the transitions, the settle
-animation and the hover lifts off.
+the page still shows a complete, correct ring. The template's script swaps
+classes, attributes and the caption for hover and selection, and rebuilds the
+ring's child nodes from the same precomputed data when the puck switches kinds;
+it builds those nodes with `createElementNS` and never touches `innerHTML`. The
+slices are focusable (`role="option"`, `tabindex="0"`, Enter/Space select), the
+puck is a real `<button>`, and `prefers-reduced-motion` turns the transitions,
+the settle animation and the hover lifts off.
 
 ### Screenshots
 
@@ -635,8 +636,8 @@ animation and the hover lifts off.
 frontend, taken by `scripts/ui/capture-screenshots.js` (the same instrumented
 copy and mock bridge the UI checks drive, seeded with four queued rows). The
 page ships both and swaps them with the theme via CSS, like the logos. Re-run
-the capture when the app's layout changes; the builder copies whatever is in
-`docs/screenshots/`.
+the capture when the app's layout changes; the builder copies whichever of them
+the page references, like every other asset.
 
 Release metadata is repository-controlled text, not markup. The builder escapes
 every placeholder value as it substitutes it (`html.escape`) — a tag, an asset

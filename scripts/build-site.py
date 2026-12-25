@@ -944,10 +944,17 @@ def validate(page: str, out_dir: Path, facts: dict) -> list[str]:
 _DONUT_DATA = re.compile(
     r'<script type="application/json" id="format-donut-data">(.*?)</script>', re.S
 )
+_DONUT_SVG = re.compile(r'(<svg class="format-donut".*?</svg>)', re.S)
 
 
 def _donut_problems(page: str, facts: dict) -> list[str]:
-    """The donut the page carries must be the registry's rings, slice for slice."""
+    """The donut the page carries must be the registry's rings, slice for slice.
+
+    Both halves are checked: the JSON the script cycles on (formats, slice ids
+    in order, the paths themselves, the cycle order) and the server-rendered
+    SVG a JavaScript-disabled reader sees, which has to draw every slice of the
+    opening ring.
+    """
     match = _DONUT_DATA.search(page)
     if not match:
         return ["the page has no format donut data block"]
@@ -964,14 +971,33 @@ def _donut_problems(page: str, facts: dict) -> list[str]:
             continue
         if entry.get("formats") != list(ids):
             problems.append(f"the donut's {kind} ring does not match the registry")
-        drawn = len(entry.get("slices", []))
-        if drawn != len(ids):
+        slices = entry.get("slices", [])
+        if [slice_.get("id") for slice_ in slices] != list(ids):
+            problems.append(f"the donut's {kind} slices are not the registry's order")
+        if any(not str(slice_.get("path", "")).startswith("M ") for slice_ in slices):
+            problems.append(f"the donut's {kind} slices carry no path")
+        if len(slices) != len(ids):
             problems.append(
-                f"the donut draws {drawn} {kind} slices, the registry lists {len(ids)}"
+                f"the donut draws {len(slices)} {kind} slices, the registry lists {len(ids)}"
             )
     order = data.get("order", [])
     if order != [kind for kind, ids in rings.items() if ids]:
         problems.append("the donut's cycle order does not match the registry's rings")
+
+    opening = data.get("opening", "")
+    opening_ids = list(rings.get(opening, []))
+    svg = _DONUT_SVG.search(page)
+    if not svg:
+        problems.append("the page has no server-rendered format donut")
+    else:
+        drawn = re.findall(
+            r'<path class="format-donut-hit"[^>]*\bdata-format="([^"]+)"', svg.group(1)
+        )
+        if drawn != opening_ids:
+            problems.append(
+                f"the served donut draws {drawn or 'nothing'} but the {opening} ring is "
+                f"{opening_ids}"
+            )
     return problems
 
 
