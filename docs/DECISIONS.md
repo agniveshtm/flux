@@ -715,7 +715,7 @@ now the survey half only. Everything else in this entry stands._
 
 ## 2026-12-25 — The site is generated at build time, not edited
 
-- **Decision:** `docs/index.html` becomes `docs/site.html`: a template with
+- **Decision:** `docs/index.html` is a template with
   `{{PLACEHOLDER}}` markers that `scripts/build-site.py` fills into `_site/`.
   The version, download URLs, file sizes and installer SHA-256 come from the
   latest published GitHub release and its assets; the format matrices and their
@@ -734,8 +734,8 @@ now the survey half only. Everything else in this entry stands._
   unauthenticated limit was spent, and it still could not know the format
   matrix. A build-time generator gives every fact one owner, and a published
   release now updates the site with no commit at all. A framework was rejected:
-  the output is one HTML file plus four assets, which `shutil` and `str.replace`
-  produce from the standard library.
+  the output is one HTML file plus the few assets it references, which `shutil`
+  and `str.replace` produce from the standard library.
 - **Consequence:** the format matrix is computed with the *shipped* capabilities
   — the ffmpeg encoder tables and the WebView2 print engine — rather than by
   probing the runner, so a CI machine with no ffmpeg or another ffmpeg computes
@@ -748,11 +748,46 @@ now the survey half only. Everything else in this entry stands._
   the same build on every pull request. Every placeholder is escaped as it is
   substituted — a release tag or asset URL is repository-controlled text, not
   markup — and only the assets the page references are copied into `_site/`,
-  which is what keeps the output at the page plus four files. *(Supersedes the
+  which is what keeps the output at the page plus the files it uses. *(Supersedes the
   "site fetches the GitHub API directly" entry of 2026-10-10 and the `sed`-based
   `_site/`
   assembly in the 2026-10-02 Pages entry; the design-system and `_site/`
   rationales stand.)*
+
+## 2026-12-25 — The site shows the app: an interactive donut, screenshots and the missing facts
+
+- **Decision:** the hero carries a replica of the app's `FormatDonut` in plain
+  CSS and vanilla JS — same geometry, crimson ramp and interactions (hover or
+  focus floats a slice and sweeps the needle, click selects, the centre puck
+  cycles image → video → audio → document) — with the slice paths, labels,
+  colours and ticks computed in `scripts/build-site.py` from the registry's
+  `rings` and shipped as data next to a server-rendered image ring. The page
+  gains a two-column hero with a generated stat strip, a three-step "how it
+  works" row, surface cards for download and features, light/dark app
+  screenshots, and the facts that used to live only in the README: privacy and
+  network behaviour, requirements and source install, FAQ, licence and repo
+  links. The template keeps its name, `docs/index.html`.
+- **Alternatives:** a static picture of the donut; a canvas or `<svg>` drawn at
+  runtime by JS from the same arrays; porting the Vue component.
+- **Why:** the site was accurate after #67 but read like one text column — the
+  app's most recognisable object was absent and useful visitor information never
+  made it over. Replicating the widget rather than describing it makes the page
+  demonstrate the product's thesis (a ring that switches families) in the same
+  colours, and generating its geometry from the registry keeps the rule that
+  nothing on the page is typed by hand. Canvas was rejected because the app's
+  ring is DOM with focusable options and CSS transitions; Vue was rejected
+  because the site ships no framework.
+- **Consequence:** `build-site.py` validates the donut's rings against the
+  registry slice for slice, and `tests/test_site.py` pins the served image ring,
+  the preselected slice, and that a format keeps its colour across rings. The
+  screenshots are captured from the real frontend by
+  `scripts/ui/capture-screenshots.js` and copied by the builder like the logos;
+  while porting, the label's `pointer-events: none` (the app's
+  `pointer-events-none` class) proved load-bearing — without it a real mouse
+  lands on the label and the slice never hovers. With JavaScript disabled the
+  page still renders the complete image ring, the changelog, the commits and
+  every download link; `prefers-reduced-motion` disables the transitions, the
+  settle animation and the hover lifts.
 
 
 

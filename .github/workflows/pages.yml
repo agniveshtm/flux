@@ -2,7 +2,7 @@ name: Deploy site to Pages
 
 # Builds the project site with scripts/build-site.py and publishes it.
 #
-# The page is generated, not edited: docs/site.html is a template whose version,
+# The page is generated, not edited: docs/index.html is a template whose version,
 # download links, sizes, SHA-256, format matrix, changelog and recent commits
 # are filled from the latest GitHub release, ConverterRegistry and
 # pyproject.toml. A release therefore updates the site with no commit at all,

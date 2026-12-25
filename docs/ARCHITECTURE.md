@@ -509,7 +509,8 @@ corresponding-source offer the README repeats for users.
 ```
 flux/
 ├── docs/
-│   ├── site.html                    # Template of the public site (build-site.py fills it)
+│   ├── index.html                   # Template of the public site (build-site.py fills it)
+│   ├── screenshots/                 # app-light.png / app-dark.png (capture-screenshots.js)
 │   ├── PRD.md
 │   ├── timeline.md
 │   ├── ARCHITECTURE.md
@@ -555,6 +556,7 @@ flux/
 │       ├── check-donut.js        # slice pick, image/video/audio ring cycle, keyboard activation
 │       ├── check-picker.js       # row picker's popover: open, pick, Escape, focus
 │       ├── check-app.js          # the shipped frontend mounts clean, over file://
+│       ├── capture-screenshots.js # captures docs/screenshots/ from the real frontend
 │       ├── check-settings.js     # gear opens/rotates, folder moved out of the footer, Escape closes
 │       └── measure.js            # prints the rendered geometry
 ├── tests/                        # pytest suite (version + updater + format matrix + video)
@@ -569,7 +571,7 @@ flux/
 
 ## Project Site
 
-`docs/site.html` is a template — one file, no framework, styled with the app's
+`docs/index.html` is a template — one file, no framework, styled with the app's
 design system (rationale in DECISIONS 2026-10-02). `scripts/build-site.py` fills
 its `{{PLACEHOLDER}}` markers and writes the finished page and its assets into
 `_site/`, which `pages.yml` deploys. The page is generated, never edited: every
@@ -580,6 +582,7 @@ fact on it has an owner elsewhere (rationale in DECISIONS 2026-12-25).
 | Version, release date, download URLs, sizes | latest published GitHub release + its assets |
 | Installer SHA-256 | the release's `flux-setup-<v>.exe.sha256` asset |
 | Format matrices and counts | `ConverterRegistry` via `getSupportedFormats()` |
+| Format donut (rings, slice paths, labels, colours) | `ConverterRegistry` via `getSupportedFormats().rings` |
 | Changelog, recent commits | GitHub REST API at build time, baked in as HTML |
 | Runtime dependencies | `pyproject.toml` |
 
@@ -587,16 +590,17 @@ fact on it has an owner elsewhere (rationale in DECISIONS 2026-12-25).
 
 ```
 scripts/build-site.py
-   ├── ConverterRegistry (getSupportedFormats)  ── format matrix + counts
+   ├── ConverterRegistry (getSupportedFormats)  ── format matrix, counts, donut rings
    ├── pyproject.toml                           ── runtime dependencies
    └── GitHub REST API (releases, commits)      ── version, assets, SHA-256, changelog
                  │
                  ▼
-   docs/site.html  ──fill placeholders, rewrite ../src/flux/assets → assets──▶  _site/index.html
-                 │                                                              _site/assets/…
+   docs/index.html  ──fill placeholders, rewrite ../src/flux/assets → assets──▶  _site/index.html
+                 │                                                              _site/assets/…, _site/screenshots/…
                  ▼
    validate (no leftover placeholder, every local asset and anchor resolves, no
-   plaintext link, page shows the release it was built from, no client-side API)
+   plaintext link, page shows the release it was built from, no client-side API,
+   the donut's rings match the registry slice for slice)
 ```
 
 The matrix describes the *shipped Windows build*: the builder answers the
@@ -604,15 +608,47 @@ capability gates from the ffmpeg encoder tables and assumes the WebView2 print
 engine, so a runner with no ffmpeg computes the same 30 inputs / 20 targets /
 312 pairs the Windows build reports instead of its own subset.
 
+### The format donut
+
+The hero carries a replica of the app's `FormatDonut`
+(`src/flux/frontend/components/FormatDonut.js`): the same geometry (100×100
+units, outer 47 / inner 24 radii, rim inset 2, needle at 49.6, hover lift 1.8),
+the same hash-stable crimson ramp and the same interactions — hover or focus
+floats a slice, glows it and sweeps the needle; a click selects it; the centre
+puck cycles image → video → audio → document with the settle animation.
+
+The arithmetic is ported into `scripts/build-site.py` so the slice paths,
+labels, colours and ticks are computed once from the registry's `rings` and
+shipped as data (`<script type="application/json" id="format-donut-data">`).
+The served HTML already contains the whole image ring — wells, rims, labels,
+hit paths, hub and needle, with JPG preselected — so with JavaScript disabled
+the page still shows a complete, correct ring. The template's script swaps
+classes, attributes and the caption for hover and selection, and rebuilds the
+ring's child nodes from the same precomputed data when the puck switches kinds;
+it builds those nodes with `createElementNS` and never touches `innerHTML`. The
+slices are focusable (`role="option"`, `tabindex="0"`, Enter/Space select), the
+puck is a real `<button>`, and `prefers-reduced-motion` turns the transitions,
+the settle animation and the hover lifts off.
+
+### Screenshots
+
+`docs/screenshots/app-light.png` and `app-dark.png` are captures of the real
+frontend, taken by `scripts/ui/capture-screenshots.js` (the same instrumented
+copy and mock bridge the UI checks drive, seeded with four queued rows). The
+page ships both and swaps them with the theme via CSS, like the logos. Re-run
+the capture when the app's layout changes; the builder copies whichever of them
+the page references, like every other asset.
+
 Release metadata is repository-controlled text, not markup. The builder escapes
 every placeholder value as it substitutes it (`html.escape`) — a tag, an asset
 name, a download URL or a digest cannot break out of its attribute or text
 context — and renders a release body as a list of escaped text items. Only the
-three blocks it built itself (the matrices, the changelog, the commits) are
-inserted as markup. The page carries no `fetch`, no `innerHTML` and no GitHub
-API call: with JavaScript disabled it still shows the changelog, the commits
-and the download links. The only scripts left are the anti-flash theme pick in
-the head and the toggle with the logo swap.
+four blocks it built itself (the matrices, the donut, the changelog, the
+commits) are inserted as markup. The page carries no `fetch`, no `innerHTML`
+and no GitHub API call: with JavaScript disabled it still shows the changelog,
+the commits, the download links and the format ring. The only scripts are the
+anti-flash theme pick in the head and the toggle/logo-swap plus donut
+controller at the end of the body.
 
 ### Deployment
 
