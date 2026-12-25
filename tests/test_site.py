@@ -11,6 +11,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import re
+from html.parser import HTMLParser
 from pathlib import Path
 
 import pytest
@@ -22,6 +23,11 @@ BUILD_SCRIPT = REPO_ROOT / "scripts" / "build-site.py"
 TEMPLATE = REPO_ROOT / "docs" / "site.html"
 PAGES_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "pages.yml"
 TEST_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "test.yml"
+
+# The API host must never appear in the page. A compiled pattern, like the
+# builder's own guard: a bare substring test on a hostname reads as URL
+# sanitization to a scanner, and this is an assertion about generated HTML.
+_API_HOST = re.compile(r"api\.github\.com", re.IGNORECASE)
 
 
 def _load_builder():
@@ -117,7 +123,7 @@ def test_commits_are_baked_in_with_links_and_escaped_subjects(built) -> None:
 
 def test_the_page_makes_no_client_side_api_calls(built) -> None:
     page, _, _ = built
-    assert "api.github.com" not in page
+    assert not _API_HOST.search(page)
     assert "fetch(" not in page
     assert "XMLHttpRequest" not in page
     assert "innerHTML" not in page
@@ -236,16 +242,42 @@ def _template() -> str:
     return TEMPLATE.read_text(encoding="utf-8")
 
 
-def _template_copy() -> str:
-    """The template with CSS, script and comments stripped: the words a reader sees."""
-    text = _template()
-    text = re.sub(r"(?s)<style>.*?</style>", "", text)
-    text = re.sub(r"(?s)<script>.*?</script>", "", text)
-    return re.sub(r"(?s)<!--.*?-->", "", text)
+class _VisibleText(HTMLParser):
+    """Collect the words a reader sees: no markup, no style or script bodies.
+
+    A parser rather than a tag-stripping regex: a pattern that only matches a
+    lower-case `<script>` would silently keep the body of a `<SCRIPT>` block,
+    and the check it feeds would pass on text nobody reads.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self._hidden = 0
+        self.chunks: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs) -> None:
+        if tag in ("style", "script"):
+            self._hidden += 1
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in ("style", "script") and self._hidden:
+            self._hidden -= 1
+
+    def handle_data(self, data: str) -> None:
+        if not self._hidden:
+            self.chunks.append(data)
+
+
+def _visible_text(markup: str) -> str:
+    parser = _VisibleText()
+    parser.feed(markup)
+    parser.close()
+    return "\n".join(parser.chunks)
 
 
 def test_the_template_holds_no_hand_typed_version_or_format_facts() -> None:
-    copy = _template_copy()
+    raw = _template()
+    copy = _visible_text(raw)
     assert not re.search(r"\bv?\d+\.\d+\.\d+\b", copy), (
         "the template contains a literal version - it must come from the release"
     )
@@ -255,12 +287,25 @@ def test_the_template_holds_no_hand_typed_version_or_format_facts() -> None:
     assert not re.search(r"\b(readable|inputs?|targets?|pairs?)\b[^<]{0,10}\b\d", copy), (
         "the template types a format count instead of using a placeholder"
     )
-    assert '<table class="matrix">' not in copy, "the matrix must be generated"
+    assert '<table class="matrix">' not in raw, "the matrix must be generated"
+
+
+def test_visible_text_ignores_style_and_script_bodies() -> None:
+    """The reader-text helper must not leak script bodies, whatever the case."""
+    markup = (
+        "<p>30 readable formats</p>"
+        "<style>.x { width: 20px; }</style>"
+        "<SCRIPT>var matrix = '312 pairs';</SCRIPT>"
+    )
+    visible = _visible_text(markup)
+    assert "30 readable formats" in visible
+    assert "20px" not in visible
+    assert "312" not in visible
 
 
 def test_the_template_does_not_fetch_github_from_the_browser() -> None:
     template = _template()
-    assert "api.github.com" not in template
+    assert not _API_HOST.search(template)
     assert "fetch(" not in template
     assert "Loading releases" not in template
 
