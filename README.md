@@ -55,9 +55,11 @@ flux/
 │       ├── check-theme.js        # theme switcher, system preference, reload persistence
 │       ├── check-outputs.js      # a finished row lists every file it wrote
 │       ├── check-app.js          # the shipped frontend mounts clean, over file://
+│       ├── capture-screenshots.js # captures docs/screenshots/ for the project site
 │       └── measure.js            # prints the rendered geometry
 ├── docs/
-│   ├── site.html                 # Template of the public site (filled by scripts/build-site.py)
+│   ├── index.html                # Template of the public site (filled by scripts/build-site.py)
+│   ├── screenshots/              # app-light.png / app-dark.png for the site
 │   ├── PRD.md                    # Product requirements & scope
 │   ├── ARCHITECTURE.md           # Layers, bridge API surface, threading model
 │   ├── DECISIONS.md              # Architecture decision records

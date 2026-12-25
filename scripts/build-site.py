@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build the project site from the sources that already own its facts.
 
-The page is *generated*, never hand-edited: `docs/site.html` is a template with
+The page is *generated*, never hand-edited: `docs/index.html` is a template with
 `{{PLACEHOLDER}}` markers and this script fills them, then writes the finished
 page and its assets into an output directory (`_site/` by default) ready to
 upload to GitHub Pages.
@@ -27,7 +27,7 @@ Windows build reports, computed identically on any machine.
 Usage:
 
     uv run python scripts/build-site.py [--out _site] [--data fixture.json]
-                                        [--template docs/site.html]
+                                        [--template docs/index.html]
                                         [--facts site-facts.json]
 
 `--data` reads the GitHub payload from a JSON file instead of the API (tests
@@ -41,6 +41,7 @@ import argparse
 import functools
 import html
 import json
+import math
 import os
 import re
 import shutil
@@ -55,19 +56,21 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 REPO = "agniveshtm/flux"
 API = f"https://api.github.com/repos/{REPO}"
 RELEASES_URL = f"https://github.com/{REPO}/releases"
-DEFAULT_TEMPLATE = REPO_ROOT / "docs" / "site.html"
+DEFAULT_TEMPLATE = REPO_ROOT / "docs" / "index.html"
 DEFAULT_OUT = REPO_ROOT / "_site"
 
 # In-repo paths the template refers to, and the prefix each is rewritten to
 # beside the deployed page. The files are copied from the app's own artwork so
-# nothing is duplicated in the repository.
-ASSET_SOURCES: tuple[tuple[str, str], ...] = (
+# nothing is duplicated in the repository; the screenshots are the site's own
+# and are captured from the real frontend (scripts/ui/capture-screenshots.js).
+ASSET_SOURCES: tuple[tuple[str, str, Path], ...] = (
     ("../src/flux/assets/", "assets/", REPO_ROOT / "src" / "flux" / "assets"),
     (
         "../src/flux/frontend/assets/fonts/",
         "assets/fonts/",
         REPO_ROOT / "src" / "flux" / "frontend" / "assets" / "fonts",
     ),
+    ("screenshots/", "screenshots/", REPO_ROOT / "docs" / "screenshots"),
 )
 
 # Columns are listed by family so a table reads in the app's own order rather
@@ -206,7 +209,7 @@ def _matrix_tables(formats: dict) -> str:
 
 
 def format_facts() -> dict:
-    """The matrix and its counts, plus the generated HTML for the page."""
+    """The matrix and its counts, the donut, and the generated HTML for each."""
     formats = supported_formats()
     inputs = formats["input"]
     targets = formats["targets"]
@@ -216,7 +219,316 @@ def format_facts() -> dict:
         "targets": len(formats["output"]),
         "pairs": pairs,
         "matrices": _matrix_tables(formats),
+        "rings": formats["rings"],
+        "donut": _format_donut(formats),
     }
+
+
+# --- format donut -------------------------------------------------------------
+#
+# The app's FormatDonut, generated for the site: same geometry, same crimson
+# ramp, same interactions. The arithmetic is a port of
+# src/flux/frontend/components/FormatDonut.js (viewBox -6 -6 112 112, outer 47 /
+# inner 24 radii, rim inset 2, needle at 49.6, hover lift 1.8) run here so the
+# slice paths, labels, colours and ticks are computed once and shipped as data;
+# the page's script only swaps classes and attributes. With JavaScript disabled
+# the served HTML already carries the whole image ring.
+
+_DONUT_CENTRE = 50.0
+_DONUT_OUTER = 47.0
+_DONUT_INNER = 24.0
+_DONUT_RIM_INSET = 2.0
+_DONUT_NEEDLE_RADIUS = 49.6
+_DONUT_LIFT = 1.8
+
+_KIND_WORDS = {"image": "Image", "video": "Video", "audio": "Audio", "document": "Document"}
+_KIND_ABBREV = {"image": "IMG", "video": "VID", "audio": "AUD", "document": "DOC"}
+
+
+def _js_round(value: float) -> int:
+    """Math.round: halfway rounds up, unlike Python's banker's rounding."""
+    return int(math.floor(value + 0.5))
+
+
+def _point_on_circle(radius: float, degrees: float) -> tuple[float, float]:
+    radians = math.radians(degrees - 90)
+    return (
+        _DONUT_CENTRE + radius * math.cos(radians),
+        _DONUT_CENTRE + radius * math.sin(radians),
+    )
+
+
+def _annulus(start: float, end: float) -> str:
+    large = 1 if end - start > 180 else 0
+    x1, y1 = _point_on_circle(_DONUT_OUTER, start)
+    x2, y2 = _point_on_circle(_DONUT_OUTER, end)
+    x3, y3 = _point_on_circle(_DONUT_INNER, end)
+    x4, y4 = _point_on_circle(_DONUT_INNER, start)
+    return (
+        f"M {x1:.2f} {y1:.2f} A {_DONUT_OUTER} {_DONUT_OUTER} 0 {large} 1 {x2:.2f} {y2:.2f} "
+        f"L {x3:.2f} {y3:.2f} A {_DONUT_INNER} {_DONUT_INNER} 0 {large} 0 {x4:.2f} {y4:.2f} Z"
+    )
+
+
+def _annulus_inset(start: float, end: float) -> str:
+    """The slice's crimson border: the same wedge inset by rimInset on every edge."""
+
+    def chord_angle(radius: float) -> float:
+        return math.degrees(math.asin(min(1.0, _DONUT_RIM_INSET / radius)))
+
+    inset = _DONUT_RIM_INSET
+    outer = _DONUT_OUTER - inset
+    inner = _DONUT_INNER + inset
+    phi_outer = chord_angle(outer)
+    phi_inner = chord_angle(inner)
+    if end - start < 2 * max(phi_outer, phi_inner):
+        inset = _DONUT_RIM_INSET / 2
+        outer = _DONUT_OUTER - inset
+        inner = _DONUT_INNER + inset
+        phi_outer = chord_angle(outer)
+        phi_inner = chord_angle(inner)
+    mid = (start + end) / 2
+    start_out = min(start + phi_outer, mid)
+    end_out = max(end - phi_outer, mid)
+    start_in = min(start + phi_inner, mid)
+    end_in = max(end - phi_inner, mid)
+    large_outer = 1 if end_out - start_out > 180 else 0
+    large_inner = 1 if end_in - start_in > 180 else 0
+    x1, y1 = _point_on_circle(outer, start_out)
+    x2, y2 = _point_on_circle(outer, end_out)
+    x3, y3 = _point_on_circle(inner, end_in)
+    x4, y4 = _point_on_circle(inner, start_in)
+    return (
+        f"M {x1:.2f} {y1:.2f} A {outer:.2f} {outer:.2f} 0 {large_outer} 1 {x2:.2f} {y2:.2f} "
+        f"L {x3:.2f} {y3:.2f} A {inner:.2f} {inner:.2f} 0 {large_inner} 0 {x4:.2f} {y4:.2f} Z"
+    )
+
+
+def _hue_for(fmt: str) -> int:
+    value = 0
+    for char in fmt:
+        value = (value * 31 + ord(char)) & 0xFFFFFFFF
+    return _js_round((value * 137.508) % 360)
+
+
+def _color_map(formats: list[str]) -> dict[str, str]:
+    """One step of the crimson ramp per format, hash-stable across the rings."""
+    count = len(formats)
+    slots = [(index + 0.5) * (360 / count) for index in range(count)]
+    taken: set[int] = set()
+    colours: dict[str, str] = {}
+    for fmt in formats:
+        preferred = _hue_for(fmt)
+        chosen = 0
+        best = float("inf")
+        for index, hue in enumerate(slots):
+            if index in taken:
+                continue
+            gap = abs(hue - preferred)
+            distance = min(gap, 360 - gap)
+            if distance < best:
+                best = distance
+                chosen = index
+        taken.add(chosen)
+        t = chosen / (count - 1) if count > 1 else 0.0
+        colours[fmt] = (
+            f"hsl(348, {_js_round(78 + 14 * t)}%, {_js_round(50 - 22 * t)}%)"
+        )
+    return colours
+
+
+def _donut_slices(ids: list[str], colours: dict[str, str]) -> list[dict]:
+    count = len(ids)
+    mid_radius = (_DONUT_OUTER + _DONUT_INNER) / 2
+    step = 360 / count
+    gap = min(3.0, step * 0.1) if count > 1 else 0.0
+    longest = max(len(item) for item in ids)
+    chord = 2 * mid_radius * math.sin(math.pi / count)
+    font_size = max(4.5, min(7.0, chord / (longest * 0.62)))
+    slices = []
+    for index, fmt in enumerate(ids):
+        start = index * step + gap / 2
+        end = (index + 1) * step - gap / 2
+        mid = (start + end) / 2
+        label_x, label_y = _point_on_circle(mid_radius, mid)
+        radians = math.radians(mid - 90)
+        slices.append(
+            {
+                "id": fmt,
+                "label": fmt.upper(),
+                "path": _annulus(start, end),
+                "rimPath": _annulus_inset(start, end),
+                "rim": colours[fmt],
+                "mid": round(mid, 2),
+                "labelX": round(label_x, 2),
+                "labelY": round(label_y, 2),
+                "lx": f"{math.cos(radians) * _DONUT_LIFT:.2f}px",
+                "ly": f"{math.sin(radians) * _DONUT_LIFT:.2f}px",
+                "fontSize": round(font_size, 2),
+            }
+        )
+    return slices
+
+
+def _donut_ticks(count: int) -> list[str]:
+    if count < 2:
+        return []
+    step = 360 / count
+    start = _DONUT_OUTER + 1.6
+    end = start + 2.6
+    ticks = []
+    for index in range(count):
+        x1, y1 = _point_on_circle(start, index * step)
+        x2, y2 = _point_on_circle(end, index * step)
+        ticks.append(f"M {x1:.2f} {y1:.2f} L {x2:.2f} {y2:.2f}")
+    return ticks
+
+
+def _donut_state_attrs(slice_id: str, active: str) -> tuple[str, str]:
+    """Class suffix and opacity for one slice in the server-rendered ring."""
+    if slice_id == active:
+        return " is-selected", "1"
+    return "", "0.75"
+
+
+def _donut_svg_inner(ring: dict, active: str) -> str:
+    """The inner markup of the ring's <svg>, server-rendered for JS-off readers."""
+    slices = ring["slices"]
+    parts: list[str] = []
+    if ring["single"]:
+        sl = slices[0]
+        label = _escape(sl["label"])
+        opacity = "1" if sl["id"] == active else "0.75"
+        parts.append(
+            f'<circle class="format-donut-hit format-donut-single-hit" data-format="{sl["id"]}" '
+            f'role="option" tabindex="0" aria-selected="{str(sl["id"] == active).lower()}" '
+            f'aria-label="{label}" cx="50" cy="50" r="35.5" stroke-width="23" '
+            f'style="opacity:{opacity}"><title>{label}</title></circle>'
+        )
+        parts.append(
+            '<circle class="format-donut-single" cx="50" cy="50" r="35.5" stroke-width="23"></circle>'
+        )
+        parts.append(
+            f'<circle class="format-donut-rim" cx="50" cy="50" r="45" stroke="{sl["rim"]}"></circle>'
+        )
+        parts.append(
+            f'<circle class="format-donut-rim" cx="50" cy="50" r="26" stroke="{sl["rim"]}"></circle>'
+        )
+        parts.append(
+            '<circle class="format-donut-single-focus" cx="50" cy="50" r="48.2" '
+            'stroke-width="0.8" aria-hidden="true"></circle>'
+        )
+    else:
+        parts.append(
+            '<circle class="format-donut-track" cx="50" cy="50" r="35.5" stroke-width="23"></circle>'
+        )
+        ticks = "".join(f'<path d="{tick}"></path>' for tick in ring["ticks"])
+        parts.append(f'<g class="format-donut-ticks" aria-hidden="true">{ticks}</g>')
+        for sl in slices:
+            cls, opacity = _donut_state_attrs(sl["id"], active)
+            style = f"--lx:{sl['lx']};--ly:{sl['ly']};opacity:{opacity}"
+            parts.append(
+                f'<path class="format-donut-slice{cls}" data-format="{sl["id"]}" aria-hidden="true" '
+                f'style="{style}" d="{sl["path"]}"></path>'
+            )
+        for sl in slices:
+            cls, opacity = _donut_state_attrs(sl["id"], active)
+            style = f"--lx:{sl['lx']};--ly:{sl['ly']};opacity:{opacity}"
+            parts.append(
+                f'<path class="format-donut-rim{cls}" data-format="{sl["id"]}" aria-hidden="true" '
+                f'style="{style}" stroke="{sl["rim"]}" d="{sl["rimPath"]}"></path>'
+            )
+        for sl in slices:
+            cls, opacity = _donut_state_attrs(sl["id"], active)
+            label = _escape(sl["label"])
+            parts.append(
+                f'<path class="format-donut-hit" data-format="{sl["id"]}" role="option" tabindex="0" '
+                f'aria-selected="{str(sl["id"] == active).lower()}" aria-label="{label}" '
+                f'style="opacity:{opacity}" d="{sl["path"]}"><title>{label}</title></path>'
+            )
+    for sl in slices:
+        cls, _ = _donut_state_attrs(sl["id"], active)
+        parts.append(
+            f'<text class="format-donut-label{cls}" data-format="{sl["id"]}" x="{sl["labelX"]}" '
+            f'y="{sl["labelY"]}" font-size="{sl["fontSize"]}" text-anchor="middle" '
+            f'dominant-baseline="central" style="--lx:{sl["lx"]};--ly:{sl["ly"]}">'
+            f"{_escape(sl['label'])}</text>"
+        )
+    parts.append('<circle class="format-donut-hub" cx="50" cy="50" r="22.6" aria-hidden="true"></circle>')
+    marked = next((sl for sl in slices if sl["id"] == active), None)
+    angle = marked["mid"] if marked else 0
+    opacity = "1" if marked else "0"
+    colour = marked["rim"] if marked else "#DC143C"
+    parts.append(
+        f'<g class="format-donut-needle" aria-hidden="true" '
+        f'style="transform:rotate({angle}deg);opacity:{opacity}">'
+        f'<circle cx="50" cy="{_DONUT_CENTRE - _DONUT_NEEDLE_RADIUS:.1f}" r="1.4" fill="{colour}"></circle></g>'
+    )
+    return "\n".join(parts)
+
+
+def _format_donut(formats: dict) -> dict:
+    """The donut widget: server-rendered image ring plus the data for the cycle."""
+    rings = {kind: list(ids) for kind, ids in formats["rings"].items() if ids}
+    order = list(rings)
+    if not order:
+        raise SiteError("the registry reports no output formats; the donut has nothing to draw")
+    colours = _color_map(formats["output"])
+    opening = "image" if "image" in rings else order[0]
+    active = "jpg" if "jpg" in rings[opening] else rings[opening][0]
+
+    kinds: dict[str, dict] = {}
+    for kind, ids in rings.items():
+        kinds[kind] = {
+            "word": _KIND_WORDS.get(kind, kind[:1].upper() + kind[1:]),
+            "abbrev": _KIND_ABBREV.get(kind, kind[:3].upper()),
+            "formats": ids,
+            "count": len(ids),
+            "single": len(ids) == 1,
+            "slices": _donut_slices(ids, colours),
+            "ticks": _donut_ticks(len(ids)),
+        }
+
+    data = {"opening": opening, "active": active, "order": order, "kinds": kinds}
+    ring = kinds[opening]
+    word = ring["word"].lower()
+    selected = active if active in ring["formats"] else ""
+    if len(order) > 1:
+        next_word = kinds[order[(order.index(opening) + 1) % len(order)]]["word"].lower()
+        puck_title = f"Showing {word} formats. Click for {next_word} formats."
+    else:
+        puck_title = f"Only {word} formats are available."
+
+    dot = ""
+    caption = ring["word"]
+    if selected:
+        rim = next(sl["rim"] for sl in ring["slices"] if sl["id"] == selected)
+        dot = f'<span class="donut-dot" style="background-color:{rim}"></span>'
+        caption = selected.upper()
+
+    payload = json.dumps(data, separators=(",", ":")).replace("<", "\\u003c")
+    markup = "\n".join(
+        [
+            '<div class="donut" id="format-donut">',
+            '  <div class="donut-ring">',
+            f'    <svg class="format-donut" viewBox="-6 -6 112 112" role="listbox" '
+            f'aria-label="Target format ({opening})">',
+            _donut_svg_inner(ring, selected),
+            "    </svg>",
+            f'    <button type="button" class="donut-puck" aria-label="{puck_title}" '
+            f'title="{puck_title}">{ring["abbrev"]}</button>',
+            "  </div>",
+            '  <div class="donut-caption">',
+            '    <p class="donut-eyebrow">Target</p>',
+            f'    <p class="donut-caption-line">{dot}'
+            f'<span class="donut-caption-text">{_escape(caption)}</span></p>',
+            f'    <p class="donut-detail">{ring["count"]} {word} formats</p>',
+            "  </div>",
+            "</div>",
+            '<script type="application/json" id="format-donut-data">' + payload + "</script>",
+        ]
+    )
+    return {"markup": markup, "data": data}
 
 
 # --- GitHub data --------------------------------------------------------------
@@ -452,11 +764,13 @@ def collect_facts(github: dict, token: str | None, download) -> dict:
     }
 
 
-# The three blocks the builder rendered to markup itself. Every other
+# The four blocks the builder rendered to markup itself. Every other
 # placeholder is a scalar - a tag, an asset name, a URL, a digest - and is
 # escaped as it is substituted: a release field is repository-controlled text,
 # not trusted markup, even when GitHub generated it.
-_RAW_PLACEHOLDERS = frozenset({"FORMAT_MATRICES", "CHANGELOG_ENTRIES", "COMMITS"})
+_RAW_PLACEHOLDERS = frozenset(
+    {"FORMAT_MATRICES", "FORMAT_DONUT", "CHANGELOG_ENTRIES", "COMMITS"}
+)
 
 
 def render(template: str, facts: dict) -> str:
@@ -478,6 +792,7 @@ def render(template: str, facts: dict) -> str:
         "TARGET_COUNT": str(facts["formats"]["targets"]),
         "PAIR_COUNT": str(facts["formats"]["pairs"]),
         "FORMAT_MATRICES": facts["formats"]["matrices"],
+        "FORMAT_DONUT": facts["formats"]["donut"]["markup"],
         "CHANGELOG_ENTRIES": _changelog(facts["releases"]),
         "RELEASE_COUNT": str(len(facts["releases"])),
         "COMMITS": _commits(facts["commits"]),
@@ -522,10 +837,10 @@ def asset_sources() -> dict[str, Path]:
     return sources
 
 
-# A quoted or parenthesised `assets/...` path: a src/href value, a CSS url(),
-# or one of the logo paths a script names. The lookbehind keeps the promo
-# video's `.../user-attachments/assets/<id>` URL out of it.
-_ASSET_PATH = re.compile(r"""(?<=["'(])assets/[A-Za-z0-9._/-]+""")
+# A quoted or parenthesised `assets/...` or `screenshots/...` path: a src/href
+# value, a CSS url(), or one of the logo paths a script names. The lookbehind
+# keeps the promo video's `.../user-attachments/assets/<id>` URL out of it.
+_ASSET_PATH = re.compile(r"""(?<=["'(])(?:assets|screenshots)/[A-Za-z0-9._/-]+""")
 
 
 def referenced_assets(page: str) -> set[str]:
@@ -622,6 +937,41 @@ def validate(page: str, out_dir: Path, facts: dict) -> list[str]:
         problems.append("the page still calls the GitHub API from the browser")
     if f"{facts['formats']['inputs']} readable format" not in page:
         problems.append("the page does not show the generated format counts")
+    problems.extend(_donut_problems(page, facts))
+    return problems
+
+
+_DONUT_DATA = re.compile(
+    r'<script type="application/json" id="format-donut-data">(.*?)</script>', re.S
+)
+
+
+def _donut_problems(page: str, facts: dict) -> list[str]:
+    """The donut the page carries must be the registry's rings, slice for slice."""
+    match = _DONUT_DATA.search(page)
+    if not match:
+        return ["the page has no format donut data block"]
+    try:
+        data = json.loads(match.group(1))
+    except json.JSONDecodeError as exc:
+        return [f"the format donut data does not parse: {exc}"]
+    problems: list[str] = []
+    rings = facts["formats"]["rings"]
+    for kind, ids in rings.items():
+        entry = data.get("kinds", {}).get(kind)
+        if not entry:
+            problems.append(f"the donut has no ring for {kind}")
+            continue
+        if entry.get("formats") != list(ids):
+            problems.append(f"the donut's {kind} ring does not match the registry")
+        drawn = len(entry.get("slices", []))
+        if drawn != len(ids):
+            problems.append(
+                f"the donut draws {drawn} {kind} slices, the registry lists {len(ids)}"
+            )
+    order = data.get("order", [])
+    if order != [kind for kind, ids in rings.items() if ids]:
+        problems.append("the donut's cycle order does not match the registry's rings")
     return problems
 
 

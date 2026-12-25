@@ -1,0 +1,1359 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Flux - file converter for Windows: images, video, audio and documents</title>
+<meta name="description" content="Flux is an offline-first desktop file converter for Windows: images, video, audio and documents, converted in one batch without uploading anything.">
+<!--
+  This file is the *template* of https://agniveshtm.github.io/flux/.
+  It is never served as it sits: scripts/build-site.py fills every double-brace
+  placeholder from the sources that own each fact - the latest GitHub release (version,
+  download URLs, sizes, SHA-256), ConverterRegistry (the format matrices, the
+  donut and their counts) and pyproject.toml (dependencies) - and writes the
+  page to _site/. Do not type a version, a format count or a release date here:
+  the build fills them, and tests/test_site.py fails if one is hand-written.
+-->
+<link rel="icon" href="../src/flux/assets/logo.svg" type="image/svg+xml">
+<link rel="preload" href="../src/flux/frontend/assets/fonts/Inter-Variable.ttf" as="font" type="font/ttf" crossorigin>
+<style>
+/* Tokens are copied verbatim from src/flux/frontend/assets/input.css so this
+   page and the desktop app cannot drift apart. */
+@font-face {
+  font-family: 'Inter';
+  src: url('../src/flux/frontend/assets/fonts/Inter-Variable.ttf') format('truetype');
+  font-weight: 100 900;
+  font-display: swap;
+  font-style: normal;
+}
+
+:root {
+  --color-bg: #FAFAFA;
+  --color-surface: #FFFFFF;
+  --color-surface-2: #F4F4F5;
+  --color-border: #E4E4E7;
+  --color-text: #0B0B0D;
+  --color-muted: #52525B;
+  --color-accent: #DC143C;
+  --color-accent-hover: #B8102F;
+  --color-accent-active: #970D26;
+  --color-accent-tint: rgba(220, 20, 60, 0.12);
+  --color-success: #22C55E;
+}
+
+.dark {
+  --color-bg: #0B0B0D;
+  --color-surface: #141417;
+  --color-surface-2: #1C1C21;
+  --color-border: #2A2A30;
+  --color-text: #F4F4F5;
+  --color-muted: #A1A1AA;
+  --color-accent: #DC143C;
+  --color-accent-hover: #B8102F;
+  --color-accent-active: #970D26;
+  --color-accent-tint: rgba(220, 20, 60, 0.12);
+  --color-success: #22C55E;
+}
+
+* { box-sizing: border-box; }
+
+html {
+  font-size: 16px;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  scroll-behavior: smooth;
+  scroll-padding-top: 5rem;
+}
+
+body {
+  font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  background-color: var(--color-bg);
+  color: var(--color-text);
+  line-height: 1.5;
+  margin: 0;
+  transition: background-color 200ms ease, color 200ms ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--color-accent);
+  border-radius: 0.375rem;
+}
+
+::selection { background-color: var(--color-accent-tint); color: var(--color-accent); }
+
+.wrap { width: 100%; max-width: 880px; margin: 0 auto; padding: 0 1.5rem; }
+
+/* --- header: the app's header, minus the window chrome --- */
+.site-header {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  background-color: var(--color-bg);
+  border-bottom: 1px solid var(--color-border);
+}
+.site-header .wrap {
+  height: 56px;
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+}
+.wordmark { display: flex; align-items: center; gap: 0.625rem; text-decoration: none; color: inherit; }
+/* Height only: the logo PNGs are portrait (251x290), so setting width as well
+   would stretch them ~15% sideways. The SVG is square, which is why this only
+   showed up after switching to the PNGs. object-fit is a second guard. */
+.wordmark img { height: 28px; width: auto; object-fit: contain; display: block; }
+.wordmark span { font-size: 1.125rem; font-weight: 600; letter-spacing: -0.01em; }
+
+.nav { margin-left: auto; display: flex; align-items: center; gap: 0.25rem; }
+.nav a {
+  color: var(--color-muted);
+  text-decoration: none;
+  font-size: 0.875rem;
+  padding: 0.5rem 0.625rem;
+  border-radius: 0.5rem;
+  transition: color 150ms ease, background-color 150ms ease;
+}
+.nav a:hover { color: var(--color-text); background-color: var(--color-surface-2); }
+
+/* --- buttons: .btn-primary / .btn-ghost from the app --- */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  padding: 0.625rem 1rem;
+  border-radius: 0.5rem;
+  font-size: 0.875rem;
+  font-weight: 500;
+  border: none;
+  cursor: pointer;
+  text-decoration: none;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+.btn-primary { background-color: var(--color-accent); color: #FFFFFF; }
+.btn-primary:hover { background-color: var(--color-accent-hover); }
+.btn-primary:active { background-color: var(--color-accent-active); }
+.btn-ghost { background-color: transparent; color: var(--color-text); }
+.btn-ghost:hover { background-color: var(--color-surface-2); }
+.btn-ghost:active { background-color: var(--color-surface-2); }
+.btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+.icon-btn { padding: 0.5rem; border-radius: 0.5rem; }
+.icon-btn svg { width: 20px; height: 20px; display: block; }
+/* Driven by the theme rather than the `hidden` attribute: `hidden` is an
+   HTMLElement property, and setting it on an <svg> did not reliably remove the
+   element - both icons ended up hidden at once. CSS on the theme class cannot
+   go wrong and needs no JavaScript. */
+#icon-moon { display: block; }
+#icon-sun { display: none; }
+.dark #icon-moon { display: none; }
+.dark #icon-sun { display: block; }
+
+/* --- hero: copy beside the format ring on desktop, stacked on mobile --- */
+.hero { padding: 4.5rem 0 3.5rem; border-bottom: 1px solid var(--color-border); }
+.hero-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2.5rem;
+  align-items: center;
+}
+.hero-copy { min-width: 0; }
+.hero-logo { height: 72px; width: auto; object-fit: contain; display: block; margin-bottom: 1.5rem; }
+.hero h1 {
+  font-size: 2.75rem;
+  line-height: 1.1;
+  letter-spacing: -0.03em;
+  font-weight: 700;
+  margin: 0 0 1rem;
+}
+.hero p { font-size: 1.125rem; color: var(--color-muted); margin: 0 0 2rem; max-width: 56ch; }
+.hero-actions { display: flex; gap: 0.75rem; flex-wrap: wrap; align-items: center; }
+
+.stat-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(126px, 1fr));
+  gap: 0.75rem;
+  margin: 2rem 0 0;
+  padding: 0;
+}
+.stat-strip div {
+  border: 1px solid var(--color-border);
+  border-radius: 0.75rem;
+  background-color: var(--color-surface);
+  padding: 0.75rem 0.875rem;
+}
+.stat-strip dt {
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--color-muted);
+  margin: 0 0 0.25rem;
+}
+.stat-strip dd {
+  margin: 0;
+  font-size: 1.0625rem;
+  font-weight: 600;
+  font-family: 'SF Mono', 'Cascadia Code', Consolas, monospace;
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  border-radius: 9999px;
+  padding: 0.125rem 0.625rem;
+  font-size: 0.75rem;
+  font-weight: 500;
+  background-color: var(--color-surface-2);
+  color: var(--color-muted);
+  border: 1px solid var(--color-border);
+}
+.badge-accent { background-color: var(--color-accent); color: #FFFFFF; border-color: transparent; }
+
+/* --- the format donut: the app's FormatDonut, replicated ---
+   Geometry and rules are ported from
+   src/flux/frontend/components/FormatDonut.js and its rules in input.css so
+   the site's ring behaves the way the app's does: wells in the background
+   token, crimson rims as separate inset paths, a hover lift along the slice's
+   own radius, a needle riding outside the well. */
+.donut { display: flex; flex-direction: column; align-items: center; gap: 0.75rem; }
+.donut-ring { position: relative; width: 224px; height: 224px; flex-shrink: 0; }
+.format-donut { display: block; width: 100%; height: 100%; }
+
+.format-donut [role="option"]:focus { outline: none; }
+.format-donut path[role="option"]:focus { stroke: var(--color-text); stroke-width: 2; }
+.format-donut [role="option"]:focus-visible { box-shadow: none; }
+
+.format-donut-hit { fill: transparent; stroke: none; }
+.format-donut-single-hit:focus ~ .format-donut-single-focus { stroke: var(--color-text); }
+.format-donut-single-focus { fill: none; stroke: transparent; pointer-events: none; }
+
+.format-donut-slice {
+  fill: var(--color-bg);
+  stroke: var(--color-bg);
+  stroke-width: 1.6;
+  stroke-linejoin: round;
+  transform: translate(0, 0);
+  transform-box: fill-box;
+  transform-origin: center;
+  transition: transform 180ms ease-out, filter 180ms ease-out, opacity 180ms ease-out;
+}
+.format-donut-rim {
+  fill: none;
+  stroke-width: 1.4;
+  stroke-linejoin: round;
+  pointer-events: none;
+  transform: translate(0, 0);
+  transform-box: fill-box;
+  transform-origin: center;
+  transition: transform 180ms ease-out, opacity 200ms ease-out;
+}
+.format-donut-single { fill: none; stroke: var(--color-bg); pointer-events: none; }
+.format-donut-label {
+  fill: var(--color-text);
+  font-weight: 700;
+  /* The label sits on top of its slice, so it must not swallow the pointer:
+     the stationary hit path underneath owns hover and click. */
+  pointer-events: none;
+  transform: translate(0, 0);
+  transition: transform 180ms ease-out;
+}
+.format-donut-track { fill: none; stroke: var(--color-border); pointer-events: none; }
+.format-donut-ticks { pointer-events: none; }
+.format-donut-ticks path { fill: none; stroke: var(--color-border); stroke-width: 1.1; stroke-linecap: round; }
+.format-donut-hub { fill: none; stroke: var(--color-accent); stroke-width: 0.6; stroke-opacity: 0.4; pointer-events: none; }
+/* transform-origin in user units: with a min-x/min-y viewBox, `center` would
+   land at 56,56 instead of the ring's true centre at 50,50. */
+.format-donut-needle {
+  transform-box: view-box;
+  transform-origin: 50px 50px;
+  pointer-events: none;
+  transition: transform 240ms ease-out, opacity 200ms ease-out;
+}
+@keyframes format-donut-settle {
+  from { opacity: 0; transform: scale(0.96); }
+}
+.format-donut.is-switching .format-donut-slice,
+.format-donut.is-switching .format-donut-rim,
+.format-donut.is-switching .format-donut-label {
+  animation: format-donut-settle 220ms ease-out;
+}
+.format-donut-slice.is-selected,
+.format-donut-rim.is-selected,
+.format-donut-label.is-selected {
+  transform: translate(calc(var(--lx) * 0.45), calc(var(--ly) * 0.45));
+}
+.format-donut-slice.is-hovered,
+.format-donut-rim.is-hovered,
+.format-donut-label.is-hovered {
+  transform: translate(var(--lx), var(--ly));
+}
+.format-donut-slice.is-hovered {
+  filter: drop-shadow(0 1px 5px rgba(220, 20, 60, 0.5));
+  transform: translate(var(--lx), var(--ly)) scale(1.03);
+}
+.format-donut-rim.is-hovered { transform: translate(var(--lx), var(--ly)) scale(1.03); }
+
+.donut-puck {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 64px;
+  height: 64px;
+  border-radius: 9999px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: inherit;
+  font-size: 0.6875rem;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  background-color: var(--color-surface-2);
+  color: var(--color-muted);
+  border: 1px solid var(--color-border);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+  cursor: pointer;
+  transition: color 150ms ease, background-color 150ms ease, border-color 150ms ease;
+}
+/* Crimson stays off the puck's text (it is small text, see the contrast note
+   below); the accent shows on the ring and the tinted fill instead. */
+.donut-puck:hover {
+  color: var(--color-text);
+  border-color: var(--color-accent);
+  background-color: var(--color-accent-tint);
+}
+.donut-puck:disabled { opacity: 0.5; cursor: not-allowed; }
+.donut-caption { text-align: center; }
+.donut-eyebrow {
+  font-size: 0.625rem;
+  font-weight: 600;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: var(--color-muted);
+  margin: 0 0 0.25rem;
+}
+.donut-caption-line {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  margin: 0;
+  font-size: 1.25rem;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--color-text);
+}
+.donut-dot { width: 0.5rem; height: 0.5rem; border-radius: 9999px; flex-shrink: 0; }
+.donut-detail { font-size: 0.75rem; color: var(--color-muted); margin: 0.375rem 0 0; }
+
+/* --- sections --- */
+section { padding: 3.5rem 0; border-bottom: 1px solid var(--color-border); }
+section:last-of-type { border-bottom: none; }
+
+/* Crimson #DC143C cannot carry small text: it reaches 3.9:1 on the dark
+   background and 3.7:1 on its own tint, both under the 4.5:1 AA threshold for
+   body-size text. So it stays on buttons, borders, focus rings and the release
+   dots - where it needs only 3:1 - and every label uses --color-text or
+   --color-muted, both of which clear 6.5:1 in both themes. The accent bar below
+   keeps the crimson visible without putting it on a glyph. */
+.eyebrow {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--color-muted);
+  margin: 0 0 0.75rem;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.eyebrow::before {
+  content: '';
+  width: 2px;
+  height: 0.875rem;
+  background-color: var(--color-accent);
+  border-radius: 1px;
+}
+h2 { font-size: 1.5rem; letter-spacing: -0.02em; font-weight: 600; margin: 0 0 0.75rem; }
+.section-lede { color: var(--color-muted); margin: 0 0 2rem; max-width: 62ch; }
+
+/* --- feature cards --- */
+.feature-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 1rem; }
+.feature-list li {
+  display: grid;
+  grid-template-columns: 20px 1fr;
+  gap: 0.875rem;
+  align-items: start;
+  border: 1px solid var(--color-border);
+  border-radius: 0.75rem;
+  background-color: var(--color-surface);
+  padding: 1rem 1.125rem;
+  transition: transform 180ms ease-out, border-color 150ms ease-out;
+}
+.feature-list li:hover { transform: translateY(-2px); border-color: var(--color-accent); }
+.feature-list svg { width: 20px; height: 20px; color: var(--color-accent); margin-top: 2px; }
+.feature-list strong { display: block; font-weight: 600; margin-bottom: 0.125rem; }
+.feature-list span { color: var(--color-muted); font-size: 0.9375rem; }
+
+/* --- promo --- */
+.promo {
+  display: block;
+  width: 100%;
+  border: 1px solid var(--color-border);
+  border-radius: 0.75rem;
+  background-color: var(--color-surface-2);
+}
+
+/* --- how it works: three steps, with the preview modal's alpha checkerboard
+   as the texture inside the step badges --- */
+.steps { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1rem; }
+.step {
+  border: 1px solid var(--color-border);
+  border-radius: 0.75rem;
+  background-color: var(--color-surface);
+  padding: 1.125rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.625rem;
+  transition: transform 180ms ease-out, border-color 150ms ease-out;
+}
+.step:hover { transform: translateY(-2px); border-color: var(--color-accent); }
+.checker {
+  background-image: repeating-conic-gradient(var(--color-surface-2) 0% 25%, transparent 0% 50%);
+  background-size: 10px 10px;
+}
+.step-badge {
+  width: 2.5rem;
+  height: 2.5rem;
+  border-radius: 0.625rem;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--color-border);
+  background-color: var(--color-surface);
+}
+.step-badge svg { width: 20px; height: 20px; color: var(--color-accent); }
+.step strong { font-size: 0.9375rem; font-weight: 600; }
+.step span { color: var(--color-muted); font-size: 0.875rem; }
+
+/* --- download: installer vs portable --- */
+.dl-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 1.25rem; }
+.dl-card {
+  border: 1px solid var(--color-border);
+  border-radius: 0.75rem;
+  background-color: var(--color-surface);
+  padding: 1.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  transition: transform 180ms ease-out, border-color 150ms ease-out;
+}
+.dl-card:hover { transform: translateY(-2px); border-color: var(--color-accent); }
+.dl-card h3 { font-size: 1.0625rem; font-weight: 600; margin: 0; }
+.dl-card p { margin: 0; color: var(--color-muted); font-size: 0.9375rem; }
+.dl-card .dl-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin-top: auto; }
+.dl-facts { margin: 0; display: grid; grid-template-columns: max-content 1fr; gap: 0.375rem 1rem; font-size: 0.8125rem; }
+.dl-facts dt { color: var(--color-muted); }
+.dl-facts dd { margin: 0; font-family: 'SF Mono', 'Cascadia Code', Consolas, monospace; overflow-wrap: anywhere; }
+.digest { font-size: 0.75rem; line-height: 1.4; }
+
+/* --- screenshots: the light capture and the dark one swap with the theme,
+   like the logos do --- */
+.shot { margin: 0; }
+.shot img {
+  width: 100%;
+  height: auto;
+  display: block;
+  border-radius: 0.75rem;
+  border: 1px solid var(--color-border);
+  background-color: var(--color-surface-2);
+}
+/* The pair swaps with the theme like the logos do. The element name is part of
+   the selector so these rules outrank `.shot img { display: block }`. */
+.shot img.shot-dark { display: none; }
+.dark .shot img.shot-dark { display: block; }
+.dark .shot img.shot-light { display: none; }
+
+/* --- privacy / requirements cards --- */
+.info-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 1.25rem; }
+.info-card {
+  border: 1px solid var(--color-border);
+  border-radius: 0.75rem;
+  background-color: var(--color-surface);
+  padding: 1.25rem;
+}
+.info-card h3 { font-size: 1.0625rem; font-weight: 600; margin: 0 0 0.5rem; }
+.info-card p { color: var(--color-muted); font-size: 0.9375rem; margin: 0 0 0.5rem; }
+.info-card p:last-child { margin-bottom: 0; }
+.info-card ul { margin: 0.5rem 0 0; padding-left: 1.125rem; color: var(--color-muted); font-size: 0.9375rem; }
+.info-card li { margin-bottom: 0.25rem; }
+.code {
+  font-family: 'SF Mono', 'Cascadia Code', Consolas, monospace;
+  font-size: 0.8125rem;
+  background-color: var(--color-surface-2);
+  border: 1px solid var(--color-border);
+  border-radius: 0.5rem;
+  padding: 0.75rem 1rem;
+  margin: 0.75rem 0 0;
+  overflow-x: auto;
+  color: var(--color-text);
+}
+code { font-family: 'SF Mono', 'Cascadia Code', Consolas, monospace; font-size: 0.875em; }
+
+/* --- FAQ --- */
+.faq { display: grid; gap: 0.75rem; }
+.faq details {
+  border: 1px solid var(--color-border);
+  border-radius: 0.75rem;
+  background-color: var(--color-surface);
+  padding: 0.875rem 1rem;
+}
+.faq summary { cursor: pointer; font-weight: 600; font-size: 0.9375rem; }
+.faq summary:focus-visible { box-shadow: 0 0 0 2px var(--color-accent); border-radius: 0.375rem; }
+.faq details p { margin: 0.625rem 0 0; color: var(--color-muted); font-size: 0.9375rem; }
+
+/* --- explore the repo links --- */
+.link-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 0.75rem; }
+.link-grid a {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+  border: 1px solid var(--color-border);
+  border-radius: 0.625rem;
+  background-color: var(--color-surface);
+  padding: 0.875rem 1rem;
+  color: var(--color-text);
+  text-decoration: none;
+  font-size: 0.9375rem;
+  font-weight: 500;
+  transition: transform 180ms ease-out, border-color 150ms ease-out;
+}
+.link-grid a:hover { transform: translateY(-2px); border-color: var(--color-accent); }
+.link-grid a span { color: var(--color-muted); font-size: 0.75rem; font-weight: 400; }
+
+/* --- format matrix: the product's thesis, rendered as data --- */
+.matrix-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+table.matrix { border-collapse: collapse; width: 100%; min-width: 480px; font-size: 0.8125rem; }
+.matrix th, .matrix td { padding: 0.375rem 0.5rem; text-align: center; border: 1px solid var(--color-border); }
+.matrix thead th { background-color: var(--color-surface-2); font-weight: 600; }
+.matrix tbody th { background-color: var(--color-surface-2); font-weight: 600; text-align: left; white-space: nowrap; }
+/* The "ok" cells were green text, which measured 2.07:1 on the light
+   surface-2 - unreadable. The tick is set in --color-text instead; the diagonal
+   is distinguished by its dash and tint rather than by colour alone, so the
+   table still reads without relying on hue. */
+.matrix td { font-family: 'SF Mono', 'Cascadia Code', Consolas, monospace; color: var(--color-text); }
+.matrix td.self { color: var(--color-muted); background-color: var(--color-surface-2); }
+.matrix td.off { color: var(--color-muted); }
+.matrix-block { margin-bottom: 2.5rem; }
+.matrix-block:last-child { margin-bottom: 0; }
+.matrix-block h3 { font-size: 1rem; font-weight: 600; margin: 0 0 0.5rem; }
+.matrix-note { font-size: 0.8125rem; color: var(--color-muted); margin: 1rem 0 0; }
+
+/* --- changelog --- */
+.log-entry { margin-bottom: 2.5rem; }
+.log-entry:last-child { margin-bottom: 0; }
+.log-head {
+  display: flex;
+  align-items: baseline;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  padding-bottom: 0.625rem;
+  margin-bottom: 0.875rem;
+  border-bottom: 1px solid var(--color-border);
+}
+.log-head h3 { font-size: 1.0625rem; font-weight: 600; margin: 0; letter-spacing: -0.01em; }
+.log-tag {
+  font-family: 'SF Mono', 'Cascadia Code', Consolas, monospace;
+  font-size: 0.75rem;
+  color: var(--color-muted);
+  text-decoration: none;
+  border-bottom: 1px solid transparent;
+}
+.log-tag:hover { color: var(--color-text); border-bottom-color: var(--color-border); }
+.log-head time { font-size: 0.8125rem; color: var(--color-muted); font-family: 'SF Mono', 'Cascadia Code', Consolas, monospace; margin-left: auto; }
+.log-body { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.5rem; }
+.log-body li { color: var(--color-muted); font-size: 0.9375rem; padding-left: 1rem; position: relative; overflow-wrap: anywhere; }
+.log-body li::before { content: ''; position: absolute; left: 0; top: 0.6875em; width: 4px; height: 4px; border-radius: 9999px; background-color: var(--color-accent); }
+.log-body strong { color: var(--color-text); font-weight: 600; }
+.log-body p { margin: 0; }
+
+/* --- commits --- */
+.commits { font-family: 'SF Mono', 'Cascadia Code', Consolas, monospace; font-size: 0.8125rem; }
+.commit { display: grid; grid-template-columns: 7ch 1fr; gap: 0.875rem; padding: 0.625rem 0; border-bottom: 1px solid var(--color-border); }
+.commit:last-child { border-bottom: none; }
+.commit .sha { color: var(--color-muted); text-decoration: none; }
+.commit a.sha:hover { color: var(--color-text); text-decoration: underline; }
+.commit .subject { color: var(--color-text); overflow-wrap: anywhere; }
+
+dl.facts { margin: 0; display: grid; grid-template-columns: max-content 1fr; gap: 0.5rem 1.5rem; font-size: 0.9375rem; }
+dl.facts dt { color: var(--color-muted); }
+dl.facts dd { margin: 0; font-family: 'SF Mono', 'Cascadia Code', Consolas, monospace; overflow-wrap: anywhere; }
+
+/* --- footer --- */
+.site-footer { padding: 2.5rem 0 3rem; border-top: 1px solid var(--color-border); color: var(--color-muted); font-size: 0.875rem; }
+.site-footer .wrap { display: flex; gap: 1rem; flex-wrap: wrap; align-items: center; }
+.site-footer a { color: var(--color-muted); }
+.site-footer a:hover { color: var(--color-accent); }
+.site-footer .spacer { margin-left: auto; }
+
+.skip-link {
+  position: absolute; left: -9999px; top: 0; z-index: 20;
+  background-color: var(--color-surface); color: var(--color-text);
+  padding: 0.75rem 1rem; border-radius: 0 0 0.5rem 0; text-decoration: none;
+}
+.skip-link:focus { left: 0; }
+
+/* Motion: the donut's transitions and settle animation, and every hover lift,
+   switch off with the OS reduced-motion preference. */
+@media (prefers-reduced-motion: reduce) {
+  .format-donut-slice,
+  .format-donut-rim,
+  .format-donut-label,
+  .format-donut-needle {
+    transition: none;
+  }
+  .format-donut.is-switching .format-donut-slice,
+  .format-donut.is-switching .format-donut-rim,
+  .format-donut.is-switching .format-donut-label {
+    animation: none;
+  }
+  .format-donut-slice.is-selected,
+  .format-donut-rim.is-selected,
+  .format-donut-label.is-selected,
+  .format-donut-slice.is-hovered,
+  .format-donut-rim.is-hovered,
+  .format-donut-label.is-hovered {
+    transform: none;
+  }
+  .format-donut-slice.is-hovered {
+    filter: none;
+  }
+  .step:hover,
+  .dl-card:hover,
+  .feature-list li:hover,
+  .link-grid a:hover {
+    transform: none;
+  }
+}
+
+@media (max-width: 860px) {
+  .hero-grid { grid-template-columns: 1fr; gap: 2rem; }
+  .hero-donut { justify-self: center; }
+  .steps { grid-template-columns: 1fr; }
+}
+
+@media (max-width: 640px) {
+  html { font-size: 15px; }
+  .nav { display: none; }
+  .hero { padding: 3rem 0 2.5rem; }
+  .hero h1 { font-size: 2.125rem; }
+  .hero p { font-size: 1rem; }
+  section { padding: 2.5rem 0; }
+  .btn { min-height: 44px; }
+  .icon-btn { min-height: 44px; min-width: 44px; }
+  dl.facts { grid-template-columns: 1fr; gap: 0.125rem 0; }
+  dl.facts dd { margin-bottom: 0.5rem; }
+}
+</style>
+<script>
+  // Same key and same anti-flash approach as the app's index.html, so this page
+  // and the desktop app agree on which theme the user chose. The rest of the
+  // page's script only enhances what is already served: the changelog, the
+  // commits, the download links and the format ring are all in the HTML.
+  (function () {
+    var STORAGE_KEY = 'flux-theme';
+    var stored = localStorage.getItem(STORAGE_KEY);
+    var prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+    var theme = (stored === 'light' || stored === 'dark') ? stored : (prefersDark ? 'dark' : 'light');
+    if (theme === 'dark') {
+      document.documentElement.classList.add('dark');
+    }
+  })();
+</script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="site-header">
+  <div class="wrap">
+    <a class="wordmark" href="#top">
+      <img id="logo-header" src="../src/flux/assets/logo-dark.png" alt="">
+      <span>Flux</span>
+    </a>
+    <nav class="nav" aria-label="Sections">
+      <a href="#download">Download</a>
+      <a href="#formats">Formats</a>
+      <a href="#screenshots">Screenshots</a>
+      <a href="#faq">FAQ</a>
+      <a href="#changelog">Changelog</a>
+    </nav>
+    <button
+      type="button"
+      class="btn btn-ghost icon-btn"
+      id="theme-toggle"
+      aria-label="Switch to dark mode"
+      title="Switch to dark mode"
+    >
+      <svg id="icon-moon" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M20.354 15.354A9 9 0 018.646 3.646 9.003 9.003 0 0012 21a9.003 9.003 0 008.354-5.646z"/>
+      </svg>
+      <svg id="icon-sun" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364 6.364l-.707-.707M6.343 6.343l-.707-.707m12.728 0l-.707.707M6.343 17.657l-.707.707M16 12a4 4 0 11-8 0 4 4 0 018 0z"/>
+      </svg>
+    </button>
+  </div>
+</header>
+
+<main id="main">
+
+  <div class="hero" id="top">
+    <div class="wrap hero-grid">
+      <div class="hero-copy">
+        <img class="hero-logo" id="logo-hero" src="../src/flux/assets/logo-dark.png" alt="Flux logo">
+        <h1>Convert files without sending them anywhere.</h1>
+        <p>
+          Flux is a Windows desktop converter for images, video, audio and documents -
+          JPG, PNG, WebP, ICO, AVIF, GIF and HEIC; MP4, WebM, MKV, MOV and AVI with
+          MP3, WAV, AIFF and Opus out; Markdown, PDF, HTML and DOCX. It runs entirely
+          on your machine: the only network request it ever makes is the optional
+          update check.
+        </p>
+        <div class="hero-actions">
+          <a class="btn btn-primary" id="download-btn" href="{{DOWNLOAD_URL}}" rel="noopener">
+            <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2M7 10l5 5 5-5M12 15V3"/>
+            </svg>
+            Download the installer
+          </a>
+          <span class="badge badge-accent">v{{VERSION}}</span>
+          <span class="badge">Windows only</span>
+        </div>
+        <dl class="stat-strip">
+          <div><dt>Latest</dt><dd>v{{VERSION}}</dd></div>
+          <div><dt>Formats</dt><dd>{{PAIR_COUNT}} pairs</dd></div>
+          <div><dt>Installer</dt><dd>{{DOWNLOAD_SIZE}}</dd></div>
+          <div><dt>Network</dt><dd>Offline</dd></div>
+        </dl>
+      </div>
+      <div class="hero-donut">
+        {{FORMAT_DONUT}}
+      </div>
+    </div>
+  </div>
+
+  <section id="promo">
+    <div class="wrap">
+      <p class="eyebrow">Promo</p>
+      <h2>See it run</h2>
+      <video class="promo" controls preload="metadata" playsinline>
+        <source src="https://github.com/user-attachments/assets/f1d97c9c-2196-4789-9b38-408d0b334726" type="video/mp4">
+        <a href="https://github.com/user-attachments/assets/f1d97c9c-2196-4789-9b38-408d0b334726">Watch the promo video</a>
+      </video>
+    </div>
+  </section>
+
+  <section id="how">
+    <div class="wrap">
+      <p class="eyebrow">How it works</p>
+      <h2>Three steps, one pass</h2>
+      <ol class="steps">
+        <li class="step">
+          <span class="step-badge checker" aria-hidden="true">
+            <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 3v12m0 0l-4-4m4 4l4-4M4 17v2a2 2 0 002 2h12a2 2 0 002-2v-2"/></svg>
+          </span>
+          <strong>Drop in your files</strong>
+          <span>Drag a folder's worth onto the window, or pick them - images, clips, audio, documents, all in the same list.</span>
+        </li>
+        <li class="step">
+          <span class="step-badge checker" aria-hidden="true">
+            <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h10M4 18h7M17 10l3 3-3 3"/></svg>
+          </span>
+          <strong>Pick a target per row</strong>
+          <span>Every row offers only the targets its input can actually reach; the ring in the hero cycles the same matrix.</span>
+        </li>
+        <li class="step">
+          <span class="step-badge checker" aria-hidden="true">
+            <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
+          </span>
+          <strong>Convert all</strong>
+          <span>One pass writes every file into the folder you chose, with per-file progress and a status for each row.</span>
+        </li>
+      </ol>
+    </div>
+  </section>
+
+  <section id="download">
+    <div class="wrap">
+      <p class="eyebrow">Download</p>
+      <h2>Installer or portable</h2>
+      <p class="section-lede">
+        Both downloads are assets of the latest release, {{RELEASE_TAG}},
+        published {{RELEASE_DATE}}. The installer is the one the in-app updater
+        replaces; the portable zip runs from any folder with no installation.
+      </p>
+      <div class="dl-grid">
+        <div class="dl-card">
+          <h3>Installer (recommended)</h3>
+          <p>
+            Run it once and launch Flux from the Start Menu. It stages the bundled
+            ffmpeg sidecar for you, so video and audio work out of the box, and
+            installed copies upgrade themselves in place.
+          </p>
+          <div class="dl-actions">
+            <a class="btn btn-primary" href="{{DOWNLOAD_URL}}" rel="noopener">Download {{DOWNLOAD_NAME}}</a>
+          </div>
+          <dl class="dl-facts">
+            <dt>Size</dt><dd>{{DOWNLOAD_SIZE}}</dd>
+            <dt>SHA-256</dt><dd class="digest">{{DOWNLOAD_SHA256}}</dd>
+          </dl>
+        </div>
+        <div class="dl-card">
+          <h3>Portable zip</h3>
+          <p>
+            Unzip anywhere and run <code>flux.exe</code> - no installer and no
+            Python. The zip ships without the ffmpeg sidecar: to convert video or
+            audio, download <code>ffmpeg.exe</code> and <code>LICENSE-ffmpeg.txt</code>
+            from the same release and keep them beside <code>flux.exe</code>.
+          </p>
+          <div class="dl-actions">
+            <a class="btn btn-ghost" href="{{PORTABLE_URL}}" rel="noopener">Download {{PORTABLE_NAME}}</a>
+            <a class="btn btn-ghost" href="{{RELEASES_URL}}" rel="noopener">All files</a>
+          </div>
+          <dl class="dl-facts">
+            <dt>Size</dt><dd>{{PORTABLE_SIZE}}</dd>
+          </dl>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="screenshots">
+    <div class="wrap">
+      <p class="eyebrow">Screenshots</p>
+      <h2>The app itself</h2>
+      <p class="section-lede">
+        Captures of the real window with a small batch queued. They follow this
+        page's theme: the light shot on the light page, the dark one when you
+        switch the site to dark.
+      </p>
+      <figure class="shot">
+        <img class="shot-light" src="screenshots/app-light.png" width="1154" height="917" alt="Flux in the light theme: four files queued with a target per row, the format ring beside them and the Convert all button in the header.">
+        <img class="shot-dark" src="screenshots/app-dark.png" width="1154" height="917" alt="Flux in the dark theme: the same window and the same queued files, in dark colours.">
+      </figure>
+    </div>
+  </section>
+
+  <section id="overview">
+    <div class="wrap">
+      <p class="eyebrow">Overview</p>
+      <h2>What it does</h2>
+      <p class="section-lede">
+        Drop in images, clips, audio or documents, pick a target per row, and
+        convert the lot in one pass. Progress is per-file, so a batch that partly
+        fails still tells you which files made it - and one input can write many
+        files, like a multi-page PDF turned into one image per page.
+      </p>
+      <ul class="feature-list">
+        <li>
+          <svg fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 3l14 9-14 9V3z"/></svg>
+          <div><strong>Batch conversion</strong><span>Queue as many files as you like; rows are grouped by target format and each finishes with its own status.</span></div>
+        </li>
+        <li>
+          <svg fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 5h16M4 12h16M4 19h16"/></svg>
+          <div><strong>Four format families, one matrix</strong><span>Images, video, audio and documents - {{INPUT_COUNT}} readable formats, {{TARGET_COUNT}} targets, {{PAIR_COUNT}} pairs. Every row offers only the targets the backend can actually write for that input, so nothing is listed that could not convert.</span></div>
+        </li>
+        <li>
+          <svg fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z"/></svg>
+          <div><strong>Video and audio</strong><span>MP4, WebM, MKV, MOV and AVI out, still frames and animated GIFs from clips, and MP3, WAV, AIFF or Opus extracted - capability-gated on the bundled ffmpeg sidecar.</span></div>
+        </li>
+        <li>
+          <svg fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14 3H7a2 2 0 00-2 2v14a2 2 0 002 2h10a2 2 0 002-2V8zM14 3v5h5M9 13h6M9 17h6"/></svg>
+          <div><strong>Documents</strong><span>Markdown to a standalone HTML page, plain text or a printed PDF; PDF, HTML and DOCX back to Markdown; a multi-page PDF becomes one image per page, listed on its row.</span></div>
+        </li>
+        <li>
+          <svg fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 12h16M12 4v16"/></svg>
+          <div><strong>Conversion options where they matter</strong><span>A quality slider for lossy targets, a dithering toggle for GIF and a codec picker for video containers, shown only when the pending rows use them.</span></div>
+        </li>
+        <li>
+          <svg fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 5.5A1.5 1.5 0 015.5 4h13A1.5 1.5 0 0120 5.5v13a1.5 1.5 0 01-1.5 1.5h-13A1.5 1.5 0 014 18.5v-13zM4 15l4-4 3 3 5-5 4 4"/></svg>
+          <div><strong>Icons and animation handled properly</strong><span>ICO output carries 16, 32, 48 and 256px frames at once, square-padded with real transparency. Animated sources keep every frame, its duration and its disposal when written to GIF.</span></div>
+        </li>
+        <li>
+          <svg fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 3v18M3 12h18"/></svg>
+          <div><strong>Colour profiles preserved</strong><span>AVIF output carries the source ICC and XMP data rather than silently reinterpreting it as sRGB.</span></div>
+        </li>
+        <li>
+          <svg fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h16"/></svg>
+          <div><strong>Offline-first</strong><span>No CDN, no telemetry, no uploads. Vue, Tailwind and Inter are all shipped inside the installer.</span></div>
+        </li>
+      </ul>
+    </div>
+  </section>
+
+  <section id="formats">
+    <div class="wrap">
+      <p class="eyebrow">Formats</p>
+      <h2>{{INPUT_COUNT}} readable formats, {{TARGET_COUNT}} targets</h2>
+      <p class="section-lede">
+        The running app derives its matrix from the converters it actually
+        registers: {{INPUT_COUNT}} readable format names convert to
+        {{TARGET_COUNT}} targets - {{PAIR_COUNT}} pairs in the shipped build. This
+        whole section is generated from the same <code>getSupportedFormats()</code>
+        the app calls, so it cannot claim a conversion the app does not offer. A
+        format never offers itself as a target, because re-encoding it changes
+        nothing.
+      </p>
+      {{FORMAT_MATRICES}}
+      <p class="matrix-note">
+        Transparent formats stay transparent everywhere they can: PNG, WebP, ICO,
+        AVIF and GIF all carry alpha. JPG flattens it onto white, because JPEG has
+        no alpha channel to flatten into.
+      </p>
+    </div>
+  </section>
+
+  <section id="privacy">
+    <div class="wrap">
+      <p class="eyebrow">Privacy</p>
+      <h2>Your files never leave the machine</h2>
+      <div class="info-grid">
+        <div class="info-card">
+          <h3>What Flux sends</h3>
+          <p>
+            Nothing of yours. The only requests the app makes are the once-per-launch
+            update check against the GitHub releases feed, and an update download
+            that you ask for.
+          </p>
+          <ul>
+            <li>No telemetry, no analytics, no crash reports.</li>
+            <li>No upload, no account, no sign-in.</li>
+            <li>Conversions run locally in the app's own process tree.</li>
+          </ul>
+        </div>
+        <div class="info-card">
+          <h3>What this page loads</h3>
+          <p>
+            The changelog, the commits, the format matrix and the download links
+            are written into the page when the site is built, so reading it makes
+            no request to GitHub and works with JavaScript disabled.
+          </p>
+          <p>
+            The only third-party element is the promo video above, which is hosted
+            by GitHub and only loads when you press play.
+          </p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="requirements">
+    <div class="wrap">
+      <p class="eyebrow">Requirements</p>
+      <h2>What you need</h2>
+      <div class="info-grid">
+        <div class="info-card">
+          <h3>To run the app</h3>
+          <ul>
+            <li>Windows 10 or 11 (x64) with the WebView2 runtime - preinstalled on Windows 11 and present on Windows 10 with a current Edge.</li>
+            <li>About {{DOWNLOAD_SIZE}} for the installer; the portable zip is {{PORTABLE_SIZE}}.</li>
+            <li>No Python and no other dependency: the installer and the zip are self-contained.</li>
+          </ul>
+        </div>
+        <div class="info-card">
+          <h3>From source</h3>
+          <p>Python 3.12+ and <a href="https://docs.astral.sh/uv/">uv</a>:</p>
+          <pre class="code">git clone https://github.com/agniveshtm/flux.git
+cd flux
+uv sync
+uv run flux</pre>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="faq">
+    <div class="wrap">
+      <p class="eyebrow">FAQ</p>
+      <h2>Questions people ask</h2>
+      <div class="faq">
+        <details open>
+          <summary>Is Flux free?</summary>
+          <p>Yes. Flux is MIT-licensed and the source is on GitHub. The bundled ffmpeg sidecar keeps its own GPLv3 licence.</p>
+        </details>
+        <details>
+          <summary>Does video need the ffmpeg companion?</summary>
+          <p>The installer stages it for you. The portable zip does not carry it: download <code>ffmpeg.exe</code> and <code>LICENSE-ffmpeg.txt</code> from the same release and keep them beside <code>flux.exe</code>. Images and documents work either way.</p>
+        </details>
+        <details>
+          <summary>Can it read and write HEIC?</summary>
+          <p>Yes, in both directions - HEIC is one of the image formats in the matrix above, handled by the bundled pillow-heif build.</p>
+        </details>
+        <details>
+          <summary>Is there a macOS or Linux build?</summary>
+          <p>No release is published for them; the installer and the portable zip are Windows x64. The source runs from a checkout wherever pywebview has a native backend, but the print-to-PDF path and the bundled sidecar are Windows-specific.</p>
+        </details>
+        <details>
+          <summary>Where do my files go?</summary>
+          <p>Nowhere. Files are read from where they are and written to the folder you chose - the only network traffic is the optional update check and the update download.</p>
+        </details>
+      </div>
+    </div>
+  </section>
+
+  <section id="licence">
+    <div class="wrap">
+      <p class="eyebrow">Licence</p>
+      <h2>Open source, both parts</h2>
+      <div class="info-grid">
+        <div class="info-card">
+          <h3>Flux - MIT</h3>
+          <p>The app's own code is <a href="https://github.com/agniveshtm/flux/blob/main/LICENSE">MIT licensed</a>. Use it, fork it, ship it.</p>
+        </div>
+        <div class="info-card">
+          <h3>ffmpeg - GPLv3</h3>
+          <p>The bundled <code>ffmpeg.exe</code> is GPLv3 and ships beside the binary with its licence text; the source and build details are in <a href="https://github.com/agniveshtm/flux/blob/main/vendor/README.md">vendor/README.md</a>.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="explore">
+    <div class="wrap">
+      <p class="eyebrow">Explore</p>
+      <h2>Read the project</h2>
+      <div class="link-grid">
+        <a href="https://github.com/agniveshtm/flux">README <span>what it is</span></a>
+        <a href="https://github.com/agniveshtm/flux/blob/main/docs/PRD.md">PRD <span>scope and criteria</span></a>
+        <a href="https://github.com/agniveshtm/flux/blob/main/docs/ARCHITECTURE.md">Architecture <span>layers and bridge</span></a>
+        <a href="https://github.com/agniveshtm/flux/blob/main/docs/DECISIONS.md">Decisions <span>why it is built this way</span></a>
+        <a href="https://github.com/agniveshtm/flux/blob/main/docs/timeline.md">Timeline <span>how it got here</span></a>
+        <a href="https://github.com/agniveshtm/flux/releases">Releases <span>every version</span></a>
+        <a href="https://github.com/agniveshtm/flux/issues">Issues <span>bugs and ideas</span></a>
+      </div>
+    </div>
+  </section>
+
+  <section id="changelog">
+    <div class="wrap">
+      <p class="eyebrow">Changelog</p>
+      <h2>Release log</h2>
+      <p class="section-lede">
+        {{RELEASE_COUNT}} published releases, newest first, baked into this page
+        from the project's GitHub releases when the site is built - so it is the
+        actual history rather than a copy that can drift, and it reads complete
+        without JavaScript.
+      </p>
+      {{CHANGELOG_ENTRIES}}
+    </div>
+  </section>
+
+  <section id="commits">
+    <div class="wrap">
+      <p class="eyebrow">Commits</p>
+      <h2>Recent activity</h2>
+      <p class="section-lede">
+        The latest {{COMMIT_COUNT}} commits on the default branch, fetched when
+        the site is built, so merged work shows up here without anyone editing
+        the page.
+      </p>
+      <div class="commits" id="commit-log">
+        {{COMMITS}}
+      </div>
+    </div>
+  </section>
+
+  <section id="release">
+    <div class="wrap">
+      <p class="eyebrow">Release</p>
+      <h2>At a glance</h2>
+      <dl class="facts">
+        <dt>Latest version</dt><dd>{{VERSION_LABEL}}</dd>
+        <dt>Published</dt><dd>{{RELEASE_DATE}}</dd>
+        <dt>Installer</dt><dd>{{DOWNLOAD_NAME}} ({{DOWNLOAD_SIZE}})</dd>
+        <dt>Portable</dt><dd>{{PORTABLE_NAME}} ({{PORTABLE_SIZE}})</dd>
+        <dt>Platform</dt><dd>Windows (x64)</dd>
+        <dt>Runtime dependencies</dt><dd>{{DEPENDENCIES}}</dd>
+        <dt>Formats</dt><dd>{{INPUT_COUNT}} readable format names to {{TARGET_COUNT}} targets, {{PAIR_COUNT}} pairs</dd>
+        <dt>Repository</dt><dd>agniveshtm/flux</dd>
+      </dl>
+    </div>
+  </section>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <span>Flux {{VERSION}}</span>
+    <a href="https://github.com/agniveshtm/flux">GitHub</a>
+    <a href="https://github.com/agniveshtm/flux/releases">Releases</a>
+    <a href="https://github.com/agniveshtm/flux/issues">Report an issue</a>
+    <span class="spacer"></span>
+    <span>MIT licensed</span>
+    <span>Built {{BUILD_DATE}}</span>
+  </div>
+</footer>
+
+<script>
+  (function () {
+    var toggle = document.getElementById('theme-toggle');
+    var logos = [
+      document.getElementById('logo-header'),
+      document.getElementById('logo-hero')
+    ];
+
+    // Same pairing as Branding.js in the app: the light artwork is for dark
+    // backgrounds and vice versa, because the names describe the logo's ink,
+    // not the theme it belongs to.
+    var LOGO = { light: '{{LOGO_LIGHT}}', dark: '{{LOGO_DARK}}' };
+
+    function isDark() {
+      return document.documentElement.classList.contains('dark');
+    }
+
+    function render() {
+      var dark = isDark();
+      var label = dark ? 'Switch to light mode' : 'Switch to dark mode';
+      toggle.setAttribute('aria-label', label);
+      toggle.setAttribute('title', label);
+      // The sun/moon swap is handled entirely in CSS via the .dark class.
+      logos.forEach(function (logo) { logo.src = LOGO[dark ? 'light' : 'dark']; });
+    }
+
+    toggle.addEventListener('click', function () {
+      document.documentElement.classList.toggle('dark');
+      localStorage.setItem('flux-theme', isDark() ? 'dark' : 'light');
+      render();
+    });
+
+    render();
+  })();
+
+  // --- format donut ---------------------------------------------------------
+  // The app's FormatDonut, driven by the data the builder precomputed from the
+  // registry. The served HTML already carries the whole image ring, so the
+  // page is complete without this script; everything here only adds the
+  // interactions - hover or focus floats a slice and sweeps the needle, a
+  // click selects it, and the centre puck cycles the kinds.
+  (function () {
+    var dataNode = document.getElementById('format-donut-data');
+    var root = document.getElementById('format-donut');
+    var puck = root ? root.querySelector('.donut-puck') : null;
+    if (!dataNode || !root || !puck) return;
+
+    var data = JSON.parse(dataNode.textContent);
+    var svg = root.querySelector('svg.format-donut');
+    var dot = root.querySelector('.donut-dot');
+    var caption = root.querySelector('.donut-caption-text');
+    var detail = root.querySelector('.donut-detail');
+    var NS = 'http://www.w3.org/2000/svg';
+    var state = { mode: data.opening, active: data.active, hovered: '' };
+
+    function ring() { return data.kinds[state.mode]; }
+    function labelFor(id) { return String(id).toUpperCase(); }
+    function inRing(id) { return ring().formats.indexOf(id) !== -1; }
+    function sliceOf(id) {
+      var slices = ring().slices;
+      for (var i = 0; i < slices.length; i += 1) {
+        if (slices[i].id === id) return slices[i];
+      }
+      return null;
+    }
+    function marked() {
+      if (state.hovered) return state.hovered;
+      return inRing(state.active) ? state.active : '';
+    }
+    function opacityFor(id) {
+      if (id === state.hovered || id === state.active) return '1';
+      return state.hovered ? '0.55' : '0.75';
+    }
+    function nextKind() {
+      var order = data.order || [];
+      if (order.length < 2) return state.mode;
+      return order[(order.indexOf(state.mode) + 1) % order.length];
+    }
+    function puckTitle() {
+      var word = ring().word.toLowerCase();
+      if ((data.order || []).length < 2) {
+        return 'Only ' + word + ' formats are available.';
+      }
+      return 'Showing ' + word + ' formats. Click for ' +
+        data.kinds[nextKind()].word.toLowerCase() + ' formats.';
+    }
+
+    function node(name, attrs, text) {
+      var element = document.createElementNS(NS, name);
+      Object.keys(attrs || {}).forEach(function (key) {
+        element.setAttribute(key, attrs[key]);
+      });
+      if (text !== undefined) element.textContent = text;
+      return element;
+    }
+
+    function applyStates() {
+      var current = ring();
+      var markedId = marked();
+      var slice = markedId ? sliceOf(markedId) : null;
+      var nodes = svg.querySelectorAll('[data-format]');
+      for (var i = 0; i < nodes.length; i += 1) {
+        var item = nodes[i];
+        var id = item.getAttribute('data-format');
+        var hovered = id === state.hovered;
+        var selected = id === state.active;
+        if (item.classList.contains('format-donut-hit')) {
+          if (item.hasAttribute('aria-selected')) {
+            item.setAttribute('aria-selected', selected ? 'true' : 'false');
+          }
+          item.style.opacity = opacityFor(id);
+        } else if (item.classList.contains('format-donut-label')) {
+          item.classList.toggle('is-hovered', hovered);
+          item.classList.toggle('is-selected', selected);
+        } else {
+          item.classList.toggle('is-hovered', hovered);
+          item.classList.toggle('is-selected', selected);
+          item.style.opacity = opacityFor(id);
+        }
+      }
+      var needle = svg.querySelector('.format-donut-needle');
+      if (needle) {
+        needle.style.transform = 'rotate(' + (slice ? slice.mid : 0) + 'deg)';
+        needle.style.opacity = slice ? '1' : '0';
+        var bead = needle.querySelector('circle');
+        if (bead) bead.setAttribute('fill', slice ? slice.rim : '#DC143C');
+      }
+      if (caption) caption.textContent = markedId ? labelFor(markedId) : current.word;
+      if (dot) {
+        dot.style.display = slice ? '' : 'none';
+        if (slice) dot.style.backgroundColor = slice.rim;
+      }
+      if (detail) {
+        detail.textContent = current.count + ' ' + current.word.toLowerCase() + ' formats';
+      }
+      puck.textContent = current.abbrev;
+      puck.setAttribute('aria-label', puckTitle());
+      puck.setAttribute('title', puckTitle());
+      puck.disabled = (data.order || []).length < 2;
+    }
+
+    function paintRing() {
+      var current = ring();
+      while (svg.firstChild) svg.removeChild(svg.firstChild);
+      svg.setAttribute('aria-label', 'Target format (' + state.mode + ')');
+      var style = function (slice) {
+        return '--lx:' + slice.lx + ';--ly:' + slice.ly;
+      };
+      if (current.single) {
+        var only = current.slices[0];
+        var hit = node('circle', {
+          'class': 'format-donut-hit format-donut-single-hit',
+          'data-format': only.id, role: 'option', tabindex: '0',
+          'aria-selected': 'false', 'aria-label': only.label,
+          cx: '50', cy: '50', r: '35.5', 'stroke-width': '23'
+        });
+        hit.appendChild(node('title', {}, only.label));
+        svg.appendChild(hit);
+        svg.appendChild(node('circle', {'class': 'format-donut-single', cx: '50', cy: '50', r: '35.5', 'stroke-width': '23'}));
+        svg.appendChild(node('circle', {'class': 'format-donut-rim', cx: '50', cy: '50', r: '45', stroke: only.rim}));
+        svg.appendChild(node('circle', {'class': 'format-donut-rim', cx: '50', cy: '50', r: '26', stroke: only.rim}));
+        svg.appendChild(node('circle', {'class': 'format-donut-single-focus', cx: '50', cy: '50', r: '48.2', 'stroke-width': '0.8', 'aria-hidden': 'true'}));
+      } else {
+        svg.appendChild(node('circle', {'class': 'format-donut-track', cx: '50', cy: '50', r: '35.5', 'stroke-width': '23'}));
+        var ticks = node('g', {'class': 'format-donut-ticks', 'aria-hidden': 'true'});
+        current.ticks.forEach(function (d) { ticks.appendChild(node('path', {d: d})); });
+        svg.appendChild(ticks);
+        current.slices.forEach(function (slice) {
+          svg.appendChild(node('path', {
+            'class': 'format-donut-slice', 'data-format': slice.id,
+            'aria-hidden': 'true', style: style(slice), d: slice.path
+          }));
+        });
+        current.slices.forEach(function (slice) {
+          svg.appendChild(node('path', {
+            'class': 'format-donut-rim', 'data-format': slice.id,
+            'aria-hidden': 'true', style: style(slice), stroke: slice.rim,
+            d: slice.rimPath
+          }));
+        });
+        current.slices.forEach(function (slice) {
+          var option = node('path', {
+            'class': 'format-donut-hit', 'data-format': slice.id,
+            role: 'option', tabindex: '0', 'aria-selected': 'false',
+            'aria-label': slice.label, d: slice.path
+          });
+          option.appendChild(node('title', {}, slice.label));
+          svg.appendChild(option);
+        });
+      }
+      current.slices.forEach(function (slice) {
+        svg.appendChild(node('text', {
+          'class': 'format-donut-label', 'data-format': slice.id,
+          x: slice.labelX, y: slice.labelY, 'font-size': slice.fontSize,
+          'text-anchor': 'middle', 'dominant-baseline': 'central',
+          style: style(slice)
+        }, slice.label));
+      });
+      svg.appendChild(node('circle', {'class': 'format-donut-hub', cx: '50', cy: '50', r: '22.6', 'aria-hidden': 'true'}));
+      var needle = node('g', {'class': 'format-donut-needle', 'aria-hidden': 'true'});
+      needle.appendChild(node('circle', {cx: '50', cy: '0.4', r: '1.4', fill: '#DC143C'}));
+      svg.appendChild(needle);
+      applyStates();
+    }
+
+    function targetOf(event) {
+      var element = event.target;
+      return element && element.closest ? element.closest('[role="option"]') : null;
+    }
+    function hoverFrom(event) {
+      var option = targetOf(event);
+      if (!option) return;
+      state.hovered = option.getAttribute('data-format');
+      applyStates();
+    }
+    function clearHover() {
+      if (!state.hovered) return;
+      state.hovered = '';
+      applyStates();
+    }
+    function select(id) {
+      state.active = id;
+      applyStates();
+    }
+
+    svg.addEventListener('pointerover', hoverFrom);
+    svg.addEventListener('pointerout', function (event) { if (targetOf(event)) clearHover(); });
+    svg.addEventListener('focusin', hoverFrom);
+    svg.addEventListener('focusout', function (event) { if (targetOf(event)) clearHover(); });
+    svg.addEventListener('click', function (event) {
+      var option = targetOf(event);
+      if (option) select(option.getAttribute('data-format'));
+    });
+    svg.addEventListener('keydown', function (event) {
+      if (event.key !== 'Enter' && event.key !== ' ' && event.key !== 'Spacebar') return;
+      var option = targetOf(event);
+      if (!option) return;
+      event.preventDefault();
+      select(option.getAttribute('data-format'));
+    });
+
+    puck.addEventListener('click', function () {
+      if ((data.order || []).length < 2) return;
+      state.mode = nextKind();
+      state.hovered = '';
+      paintRing();
+      svg.classList.add('is-switching');
+      window.setTimeout(function () { svg.classList.remove('is-switching'); }, 260);
+    });
+
+    applyStates();
+  })();
+</script>
+</body>
+</html>

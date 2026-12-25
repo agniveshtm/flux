@@ -1,6 +1,6 @@
 """Tests for the generated project site (scripts/build-site.py).
 
-The site is "generated, not edited": docs/site.html is a template whose version,
+The site is "generated, not edited": docs/index.html is a template whose version,
 download links, SHA-256, format matrix and changelog all come from the sources
 that own them. These tests build it from a fixed payload, prove the page is
 filled and safe, and pin the workflow wiring that runs the build.
@@ -20,7 +20,7 @@ import site_fixture
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 BUILD_SCRIPT = REPO_ROOT / "scripts" / "build-site.py"
-TEMPLATE = REPO_ROOT / "docs" / "site.html"
+TEMPLATE = REPO_ROOT / "docs" / "index.html"
 PAGES_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "pages.yml"
 TEST_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "test.yml"
 
@@ -60,7 +60,8 @@ def built(tmp_path: Path, payload_file: Path) -> tuple[str, Path, dict]:
 
 def test_the_build_fills_every_placeholder_and_writes_the_assets(built) -> None:
     page, out, _ = built
-    assert "{{" not in page and "}}" not in page
+    assert "{{" not in page, "a placeholder was left in the built page"
+    assert not re.search(r"\{\{[A-Z][A-Z0-9_]*\}\}", page)
     for asset in ("logo.svg", "logo-dark.png", "logo-light.png"):
         assert (out / "assets" / asset).is_file(), f"{asset} was not copied beside the page"
     assert (out / "assets" / "fonts" / "Inter-Variable.ttf").is_file()
@@ -80,6 +81,8 @@ def test_only_the_assets_the_page_uses_are_published(built) -> None:
         "assets/logo-light.png",
         "assets/logo.svg",
         "index.html",
+        "screenshots/app-dark.png",
+        "screenshots/app-light.png",
     ]
 
 
@@ -273,6 +276,123 @@ def test_the_dependencies_come_from_pyproject(built) -> None:
     assert "ffmpeg sidecar for video and audio" in page
 
 
+def test_the_screenshots_are_published_and_swapped_by_theme(built) -> None:
+    page, out, _ = built
+    for name in ("app-light.png", "app-dark.png"):
+        shot = out / "screenshots" / name
+        assert shot.is_file(), f"{name} was not published"
+        committed = REPO_ROOT / "docs" / "screenshots" / name
+        assert committed.is_file() and committed.stat().st_size > 20_000, (
+            f"docs/screenshots/{name} is missing or empty - run "
+            "`node scripts/ui/capture-screenshots.js`"
+        )
+    assert '<img class="shot-light" src="screenshots/app-light.png"' in page
+    assert '<img class="shot-dark" src="screenshots/app-dark.png"' in page
+    template = _template()
+    assert ".shot img.shot-dark { display: none; }" in template
+    assert ".dark .shot img.shot-dark { display: block; }" in template
+    assert ".dark .shot img.shot-light { display: none; }" in template
+
+
+# --- the format donut ---------------------------------------------------------
+
+
+def _donut_data(page: str) -> dict:
+    match = re.search(
+        r'<script type="application/json" id="format-donut-data">(.*?)</script>', page, re.S
+    )
+    assert match, "the page carries no donut data block"
+    return json.loads(match.group(1))
+
+
+def test_the_donut_draws_every_registry_ring_slice_for_slice(built) -> None:
+    page, _, _ = built
+    data = _donut_data(page)
+    rings = build_site.supported_formats()["rings"]
+    assert data["order"] == [kind for kind, ids in rings.items() if ids]
+    for kind, ids in rings.items():
+        entry = data["kinds"][kind]
+        assert entry["formats"] == list(ids), f"{kind} ring format list drifted"
+        assert [item["id"] for item in entry["slices"]] == list(ids)
+        assert len(entry["slices"]) == len(ids)
+        assert all(item["label"] == item["id"].upper() for item in entry["slices"])
+        assert entry["count"] == len(ids)
+
+
+def test_the_served_page_carries_the_whole_image_ring_without_javascript(built) -> None:
+    page, _, _ = built
+    data = _donut_data(page)
+    image = data["kinds"]["image"]
+    svg = page[page.index('<svg class="format-donut"'):]
+    svg = svg[:svg.index("</svg>")]
+    assert 'viewBox="-6 -6 112 112"' in svg
+    assert 'aria-label="Target format (image)"' in svg
+    options = re.findall(r'<path class="format-donut-hit"[^>]*role="option"', svg)
+    assert len(options) == len(image["formats"])
+    for fmt in image["formats"]:
+        assert f'data-format="{fmt}"' in svg
+        assert f">{fmt.upper()}</text>" in svg
+    assert svg.count('aria-selected="true"') == 1
+    assert 'class="format-donut-needle"' in svg
+    assert "opacity:1" in svg, "the needle must be visible, pointing at the selection"
+    # The caption under the ring names the same slice.
+    assert f'<span class="donut-caption-text">{data["active"].upper()}</span>' in page
+    assert f'{image["count"]} image formats' in page
+
+
+def test_the_preselected_slice_is_the_default_target(built) -> None:
+    page, _, facts = built
+    data = _donut_data(page)
+    assert data["opening"] == "image"
+    assert data["active"] == "jpg"
+    assert data["active"] in data["kinds"]["image"]["formats"]
+    assert facts["formats"]["donut"]["data"] == data
+    jpg = next(item for item in data["kinds"]["image"]["slices"] if item["id"] == "jpg")
+    assert 'class="format-donut-slice is-selected" data-format="jpg"' in page
+    assert 'class="format-donut-rim is-selected" data-format="jpg"' in page
+    assert 'class="format-donut-label is-selected" data-format="jpg"' in page
+    assert f"rotate({jpg['mid']}deg)" in page
+
+
+def test_a_format_keeps_its_colour_across_the_rings(built) -> None:
+    _, _, _ = built
+    donut = build_site.format_facts()["donut"]["data"]
+    by_format: dict[str, set[str]] = {}
+    for entry in donut["kinds"].values():
+        for item in entry["slices"]:
+            by_format.setdefault(item["id"], set()).add(item["rim"])
+    assert all(len(colours) == 1 for colours in by_format.values()), "a format changed colour"
+    assert len({next(iter(c)) for c in by_format.values()}) == len(
+        build_site.supported_formats()["output"]
+    ), "two formats share a colour"
+    rings = build_site.supported_formats()["rings"]
+    assert "gif" in rings["image"] and "gif" in rings["video"], (
+        "GIF is the registry's dual-ring member - the colour test needs it"
+    )
+
+
+def test_validate_catches_a_donut_that_drifts_from_the_registry(
+    tmp_path: Path, payload_file: Path
+) -> None:
+    out, facts = _facts(tmp_path, payload_file)
+    page = (out / "index.html").read_text(encoding="utf-8")
+    match = re.search(
+        r'(<script type="application/json" id="format-donut-data">)(.*?)(</script>)', page, re.S
+    )
+    data = json.loads(match.group(2))
+    data["kinds"]["image"]["slices"].pop()
+    broken = page[:match.start(2)] + json.dumps(data) + page[match.end(2):]
+    problems = build_site.validate(broken, out, facts)
+    assert any("image slices" in problem for problem in problems)
+
+
+def test_validate_catches_a_missing_donut(built) -> None:
+    page, out, facts = built
+    page = page.replace("format-donut-data", "format-ring-data")
+    problems = build_site.validate(page, out, facts)
+    assert any("format donut" in problem for problem in problems)
+
+
 # --- the template stays a template --------------------------------------------
 
 
@@ -353,7 +473,7 @@ def test_every_template_placeholder_is_one_the_builder_fills(built) -> None:
     assert "{{" not in page
     names = set(re.findall(r"\{\{([A-Z][A-Z0-9_]*)\}\}", _template()))
     assert {"VERSION", "DOWNLOAD_URL", "DOWNLOAD_SHA256", "FORMAT_MATRICES",
-            "CHANGELOG_ENTRIES", "COMMITS", "DEPENDENCIES"} <= names
+            "FORMAT_DONUT", "CHANGELOG_ENTRIES", "COMMITS", "DEPENDENCIES"} <= names
 
 
 # --- validation ---------------------------------------------------------------
@@ -456,7 +576,12 @@ def test_pages_workflow_builds_with_the_generator_not_by_hand() -> None:
     text = PAGES_WORKFLOW.read_text(encoding="utf-8")
     assert "scripts/build-site.py" in text
     assert "sed -e" not in text, "the workflow must not hand-rewrite the page any more"
-    assert "docs/index.html" not in text
+    # The workflow names the generator, never the template: the builder owns
+    # that path (a comment may still explain which file the template is).
+    code = "\n".join(
+        line for line in text.splitlines() if not line.lstrip().startswith("#")
+    )
+    assert "docs/index.html" not in code
     assert "GITHUB_TOKEN" in text, "the build needs the API data at deploy time"
 
 
