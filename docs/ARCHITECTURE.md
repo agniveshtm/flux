@@ -509,16 +509,16 @@ corresponding-source offer the README repeats for users.
 ```
 flux/
 ├── docs/
-│   ├── index.html                   # Public project site (deployed to Pages)
+│   ├── site.html                    # Template of the public site (build-site.py fills it)
 │   ├── PRD.md
 │   ├── timeline.md
 │   ├── ARCHITECTURE.md
 │   └── DECISIONS.md
 ├── .github/
 │   └── workflows/
-│       ├── test.yml              # CI: pytest, frontend, CSS, installer checks
+│       ├── test.yml              # CI: pytest, frontend, CSS, installer, site build
 │       ├── release.yml           # tag-driven release pipeline
-│       └── pages.yml             # deploys docs/index.html to GitHub Pages
+│       └── pages.yml             # builds the site and deploys it to GitHub Pages
 ├── installer/
 │   └── flux.iss                  # Inno Setup script (dist/flux/ + dist/ffmpeg.exe → setup)
 ├── src/
@@ -547,6 +547,7 @@ flux/
 │           │   └── styles/
 │           └── dist/               # built output (committed)
 ├── scripts/
+│   ├── build-site.py             # generates _site/ from the release, the registry and pyproject.toml
 │   ├── check-frontend.js         # node syntax/template/wiring + default-target behaviour
 │   └── ui/                       # headless-browser UI checks (no npm dependencies)
 │       ├── lib.js                # browser discovery + CDP driver + instrumented copy
@@ -568,47 +569,63 @@ flux/
 
 ## Project Site
 
-`docs/index.html` is a standalone page — no build step, no framework — that
-covers the application and shows its release history. It shares the app's design
-system rather than defining its own (rationale in DECISIONS 2026-10-02).
+`docs/site.html` is a template — one file, no framework, styled with the app's
+design system (rationale in DECISIONS 2026-10-02). `scripts/build-site.py` fills
+its `{{PLACEHOLDER}}` markers and writes the finished page and its assets into
+`_site/`, which `pages.yml` deploys. The page is generated, never edited: every
+fact on it has an owner elsewhere (rationale in DECISIONS 2026-12-25).
 
-### Release & commit data flow
+| Fact on the page | Source the builder reads |
+| --- | --- |
+| Version, release date, download URLs, sizes | latest published GitHub release + its assets |
+| Installer SHA-256 | the release's `flux-setup-<v>.exe.sha256` asset |
+| Format matrices and counts | `ConverterRegistry` via `getSupportedFormats()` |
+| Changelog, recent commits | GitHub REST API at build time, baked in as HTML |
+| Runtime dependencies | `pyproject.toml` |
+
+### Build and data flow
 
 ```
-GitHub REST API  /repos/agniveshtm/flux/{releases,commits}
-        │
-        │  fetch on every page load          ← the only data source
-        │  localStorage copy, 2-minute TTL   ← absorbs the 60 req/hr limit
-        ▼
-renders releases, commits, version badge, artifact names
+scripts/build-site.py
+   ├── ConverterRegistry (getSupportedFormats)  ── format matrix + counts
+   ├── pyproject.toml                           ── runtime dependencies
+   └── GitHub REST API (releases, commits)      ── version, assets, SHA-256, changelog
+                 │
+                 ▼
+   docs/site.html  ──fill placeholders, rewrite ../src/flux/assets → assets──▶  _site/index.html
+                 │                                                              _site/assets/…
+                 ▼
+   validate (no leftover placeholder, every local asset and anchor resolves, no
+   plaintext link, page shows the release it was built from, no client-side API)
 ```
 
-No workflow writes a data file. An earlier design regenerated a committed
-`docs/cache.json` hourly, which made "recent activity" as stale as the last run
-and generated a commit every hour to say so; it was removed once the page read
-the API directly (DECISIONS 2026-10-10). REST rather than GraphQL throughout:
-GraphQL needs a token, and a token in browser JavaScript is public. GitHub's
-unauthenticated cap (60 requests/hour per IP) is worn by the 2-minute
-localStorage copy, which also paints instantly on a repeat visit; when it is
-exhausted, or the visitor is offline, the section says so with a link to GitHub
-rather than showing stale data.
+The matrix describes the *shipped Windows build*: the builder answers the
+capability gates from the ffmpeg encoder tables and assumes the WebView2 print
+engine, so a runner with no ffmpeg computes the same 30 inputs / 20 targets /
+312 pairs the Windows build reports instead of its own subset.
 
-Release bodies are untrusted input. They reach the DOM only through
-`textContent`/`createTextNode`, and the API fallback flattens HTML with
-`DOMParser`, which produces an inert document — no scripts run, no resources
-are fetched. The page contains no `innerHTML`, `outerHTML`, `insertAdjacentHTML`,
-`document.write`, `eval` or `new Function`.
+Release bodies are untrusted input. The builder escapes every string it writes
+(`html.escape`) and renders a body as a list of text items — never as markup —
+so a release title, body or commit subject cannot inject HTML. The page carries
+no `fetch`, no `innerHTML` and no GitHub API call: with JavaScript disabled it
+still shows the changelog, the commits and the download links. The one script
+left is the theme toggle and the logo swap.
 
 ### Deployment
 
-`pages.yml` assembles `_site/` — the page and the four assets it needs — and
-rewrites the page's `../src/flux/assets/…` references as it copies. Uploading the
-repository instead would put the site at `/docs/` and expose
+`pages.yml` runs the builder (checkout, `uv sync`, `uv run python
+scripts/build-site.py --out _site`) and uploads `_site/`. It rebuilds on a push
+to `main` that touches a source the page reads, on `release: published`, weekly,
+and on manual dispatch; the deploy job smoke-checks the live page, its assets
+and the installer URL it links to before the run is green. `test.yml` runs the
+same build on every pull request, so a page that would not publish fails there.
+Uploading the repository instead would put the site at `/docs/` and expose
 `src/`, `tests/` and `scripts/`; committing duplicate assets would recreate the
 second-source problem the format matrix had.
 
-The page is deployed from `docs/` but authored against the repository, so it only
-runs on a server, or from a checkout where the `../src/` paths resolve.
+A local preview is `uv run python scripts/build-site.py --out _site` and open
+`_site/index.html` — `--data fixture.json` builds from a payload file with no
+network access.
 
 ## Offline Constraints
 

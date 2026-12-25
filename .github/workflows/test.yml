@@ -109,3 +109,20 @@ jobs:
           & $iscc "/DMyAppVersion=0.0.0" "installer\flux.iss"
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
           if (-not (Test-Path "dist\flux-setup-0.0.0.exe")) { throw "setup artifact was not produced" }
+
+  site:
+    name: site build + validation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+      - run: uv python install 3.12
+      - run: uv sync
+      - name: Build and validate the generated site
+        # The same builder the Pages workflow deploys with. It fails on a
+        # leftover placeholder, a broken local asset or anchor, a plaintext
+        # link, or a page that no longer shows the release it was built from,
+        # so a PR cannot merge a site that would not publish.
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: uv run python scripts/build-site.py --out _site

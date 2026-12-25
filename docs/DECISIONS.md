@@ -713,5 +713,43 @@ now the survey half only. Everything else in this entry stands._
   Tests 340 → 371, all three workflows parse and the pinned Tailwind rebuild
   reproduces the committed `app.css` byte-for-byte.
 
+## 2026-12-25 — The site is generated at build time, not edited
+
+- **Decision:** `docs/index.html` becomes `docs/site.html`: a template with
+  `{{PLACEHOLDER}}` markers that `scripts/build-site.py` fills into `_site/`.
+  The version, download URLs, file sizes and installer SHA-256 come from the
+  latest published GitHub release and its assets; the format matrices and their
+  counts come from `ConverterRegistry` through `getSupportedFormats()`; the
+  changelog and the recent commits are fetched once at build time and baked in
+  as HTML; the dependency list comes from `pyproject.toml`. Nothing on the page
+  is typed by hand, and the page reads complete with JavaScript disabled.
+- **Alternatives:** keep the hand-edited page with browser-side `fetch()` of the
+  GitHub API (the 2026-10-10 state); a static-site generator or framework; a
+  committed generated `index.html` refreshed by a workflow.
+- **Why:** the hand-edited page drifted exactly as a hand-edited page does —
+  badge at 0.7.1 while the latest Release was 0.7.0, title still selling an
+  "image converter", format counts that only the registry can know. Letting the
+  browser fetch the data fixed staleness for visitors with JavaScript but left
+  the page blank for crawlers, for a JS-off reader and whenever the 60/hour
+  unauthenticated limit was spent, and it still could not know the format
+  matrix. A build-time generator gives every fact one owner, and a published
+  release now updates the site with no commit at all. A framework was rejected:
+  the output is one HTML file plus four assets, which `shutil` and `str.replace`
+  produce from the standard library.
+- **Consequence:** the format matrix is computed with the *shipped* capabilities
+  — the ffmpeg encoder tables and the WebView2 print engine — rather than by
+  probing the runner, so a CI machine with no ffmpeg or another ffmpeg computes
+  the same 30 inputs / 20 targets / 312 pairs the Windows build reports. The
+  builder validates what it wrote (leftover placeholders, missing local assets,
+  dead in-page anchors, plaintext links, version mismatch, a page that still
+  calls the API) and fails on any of them; `pages.yml` runs it on `push` to
+  main, on `release: published`, weekly and on dispatch, and smoke-checks the
+  live page, its assets and the installer URL after deploying; `test.yml` runs
+  the same build on every pull request. *(Supersedes the "site fetches the
+  GitHub API directly" entry of 2026-10-10 and the `sed`-based `_site/`
+  assembly in the 2026-10-02 Pages entry; the design-system and `_site/`
+  rationales stand.)*
+
+
 
 

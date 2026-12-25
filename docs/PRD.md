@@ -17,7 +17,7 @@ Phase 3 adds a third family of inputs, **documents**. Markdown shipped in 3.0 (t
 - Work fully offline — no CDN dependencies, Vue vendored locally, Tailwind compiled via standalone CLI
 - Distribute via a single Windows installer (Inno Setup) built with PyInstaller
 - Keep conversion operations off the UI thread with progress reporting
-- Publish a project site showing what the app does, its release history and its recent activity, kept current automatically from GitHub (Phase 1.2)
+- Publish a project site showing what the app does, its release history and its recent activity, kept current automatically from GitHub (Phase 1.2 — **Done** — #67: generated at build time from the release, the registry and `pyproject.toml`, rebuilt on every release)
 
 ## Subphase status
 
