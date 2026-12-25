@@ -1,22 +1,36 @@
 name: Deploy site to Pages
 
-# Publishes docs/index.html to GitHub Pages.
+# Builds the project site with scripts/build-site.py and publishes it.
 #
-# The page references the app's own artwork - ../src/flux/assets/... - so that
-# nothing is duplicated in the repository. That path only resolves inside a
-# checkout, though; on Pages the site root is the artifact, so the workflow
-# assembles _site/ with the assets beside the page and rewrites those paths.
-# Nothing is committed back, so there is no deploy loop.
+# The page is generated, not edited: docs/site.html is a template whose version,
+# download links, sizes, SHA-256, format matrix, changelog and recent commits
+# are filled from the latest GitHub release, ConverterRegistry and
+# pyproject.toml. A release therefore updates the site with no commit at all,
+# which is why `release: published` is a trigger alongside main.
 on:
   push:
     branches: [main]
     paths:
       - "docs/**"
+      - "scripts/build-site.py"
+      - "pyproject.toml"
+      # The format matrix is the registry's, so the code that registers
+      # converters - and the app window that owns the default registry - is a
+      # rebuild trigger too.
+      - "src/flux/converter.py"
+      - "src/flux/window.py"
+      - "src/flux/services/**"
       - "src/flux/assets/**"
       # The site loads the app's vendored font, so a font-only change has to
       # rebuild it too.
       - "src/flux/frontend/assets/fonts/**"
       - ".github/workflows/pages.yml"
+  release:
+    types: [published]
+  schedule:
+    # Weekly, so "recent commits" and any release metadata stay fresh even when
+    # nothing is pushed.
+    - cron: "23 5 * * 1"
   workflow_dispatch:
 
 permissions:
@@ -29,33 +43,32 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.build.outputs.version }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5.0.0
 
-      - name: Assemble the site
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+
+      - run: uv python install 3.12
+
+      - run: uv sync
+
+      - name: Build the site
+        id: build
+        # The builder reads the release list, the recent commits and the
+        # installer's .sha256 asset from the API; the token is read-only and
+        # scoped to this step. It then validates what it wrote and fails on a
+        # leftover placeholder, a broken local asset or anchor, a plaintext
+        # link, or a page that does not show the release it was built from.
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          rm -rf _site
-          mkdir -p _site/assets/fonts
-
-          # Rewrite the in-repo asset paths to sit beside the deployed page.
-          sed -e 's#\.\./src/flux/assets/#assets/#g' \
-              -e 's#\.\./src/flux/frontend/assets/fonts/#assets/fonts/#g' \
-              docs/index.html > _site/index.html
-
-          # The favicon reference in the head is rewritten by the same sed, but
-          # the logo <img> tags are too - verify rather than assume.
-          cp src/flux/assets/logo.svg        _site/assets/
-          cp src/flux/assets/logo-dark.png   _site/assets/
-          cp src/flux/assets/logo-light.png  _site/assets/
-          cp src/flux/frontend/assets/fonts/Inter-Variable.ttf _site/assets/fonts/
-
-          echo "--- deployed tree ---"
-          find _site -type f | sort
-          echo "--- asset references in the built page ---"
-          grep -o '\(src\|href\)="[^"]*assets[^"]*"' _site/index.html | sort -u
+          uv run python scripts/build-site.py --out _site --facts site-facts.json
+          echo "version=$(uv run python -c 'import json; print(json.load(open("site-facts.json"))["version"])')" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3.0.1
         with:
@@ -76,3 +89,25 @@ jobs:
     steps:
       - id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+
+      - name: Smoke-check the live site
+        # The deploy is not "done" because the action returned 0: the page, its
+        # assets and the installer link it points at must actually answer, and
+        # the page must be the version that was just built.
+        env:
+          SITE_URL: ${{ steps.deployment.outputs.page_url }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          page=$(mktemp)
+          curl -fsSL --retry 5 --retry-delay 5 "$SITE_URL" -o "$page"
+          grep -q "v$VERSION" "$page" || { echo "::error::the live page does not show v$VERSION"; exit 1; }
+          echo "live page shows v$VERSION"
+          for asset in assets/logo.svg assets/logo-dark.png assets/logo-light.png assets/fonts/Inter-Variable.ttf; do
+            curl -fsS --retry 5 --retry-delay 5 -o /dev/null "$SITE_URL$asset"
+            echo "200 $asset"
+          done
+          installer=$(grep -o 'https://github.com/[^"]*releases/download/[^"]*\.exe' "$page" | head -n 1)
+          if [ -z "$installer" ]; then echo "::error::no installer link on the live page"; exit 1; fi
+          curl -fsSIL --retry 5 --retry-delay 5 -o /dev/null "$installer"
+          echo "installer download ok: $installer"

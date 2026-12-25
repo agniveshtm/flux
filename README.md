@@ -37,11 +37,13 @@ https://github.com/user-attachments/assets/f1d97c9c-2196-4789-9b38-408d0b334726
 flux/
 ├── .github/
 │   └── workflows/
-│       ├── test.yml              # CI: pytest matrix, frontend checks, CSS freshness, Inno script
-│       └── release.yml           # CD: v* tags → portable zip + flux-setup-<ver>.exe (+ SHA-256)
+│       ├── test.yml              # CI: pytest matrix, frontend checks, CSS freshness, Inno script, site build
+│       ├── release.yml           # CD: v* tags → portable zip + flux-setup-<ver>.exe (+ SHA-256)
+│       └── pages.yml             # builds the site with scripts/build-site.py and deploys it to Pages
 ├── installer/
 │   └── flux.iss                  # Inno Setup script (packages dist/flux/ into the setup)
 ├── scripts/
+│   ├── build-site.py             # generates the project site from the release, the registry and pyproject.toml
 │   ├── check-frontend.js         # node syntax/template/index checks (no npm dependencies)
 │   └── ui/                       # headless-browser UI checks (no npm dependencies)
 │       ├── lib.js                # browser discovery + CDP driver + instrumented copy
@@ -55,6 +57,7 @@ flux/
 │       ├── check-app.js          # the shipped frontend mounts clean, over file://
 │       └── measure.js            # prints the rendered geometry
 ├── docs/
+│   ├── site.html                 # Template of the public site (filled by scripts/build-site.py)
 │   ├── PRD.md                    # Product requirements & scope
 │   ├── ARCHITECTURE.md           # Layers, bridge API surface, threading model
 │   ├── DECISIONS.md              # Architecture decision records
@@ -253,6 +256,7 @@ The frontend script has no npm dependencies: it runs `node --check` over every s
 | `frontend`           | `scripts/check-frontend.js` — syntax, template compilation, `index.html` wiring                |
 | `css`                | installs the locked Tailwind CLI (`npm ci` from `package-lock.json`) and fails if rebuilding makes the committed `app.css` stale |
 | `installer`          | installs the pinned, SHA-256-verified Inno Setup and compiles `installer/flux.iss` with ISCC (placeholder exe + sidecar), asserting the setup artifact is produced |
+| `site`               | builds the project site with `scripts/build-site.py` and fails on a leftover placeholder, a missing asset, a dead anchor or a version that does not match the release — the same builder the Pages deploy uses |
 
 ## Installation
 

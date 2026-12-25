@@ -25,5 +25,8 @@ node_modules/
 # Research
 research
 
+# The generated site (scripts/build-site.py writes it; Pages deploys it)
+_site/
+
 # Vendored sidecar binaries (re-download + verify via vendor/README.md)
 vendor/*.exe
