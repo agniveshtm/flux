@@ -452,9 +452,16 @@ def collect_facts(github: dict, token: str | None, download) -> dict:
     }
 
 
+# The three blocks the builder rendered to markup itself. Every other
+# placeholder is a scalar - a tag, an asset name, a URL, a digest - and is
+# escaped as it is substituted: a release field is repository-controlled text,
+# not trusted markup, even when GitHub generated it.
+_RAW_PLACEHOLDERS = frozenset({"FORMAT_MATRICES", "CHANGELOG_ENTRIES", "COMMITS"})
+
+
 def render(template: str, facts: dict) -> str:
     """Fill every placeholder of the template; refuse to leave one behind."""
-    mapping = {
+    values = {
         "VERSION": facts["version"],
         "VERSION_LABEL": facts["version_label"],
         "RELEASE_TAG": facts["tag"],
@@ -475,10 +482,14 @@ def render(template: str, facts: dict) -> str:
         "RELEASE_COUNT": str(len(facts["releases"])),
         "COMMITS": _commits(facts["commits"]),
         "COMMIT_COUNT": str(len(facts["commits"])),
-        "DEPENDENCIES": _escape(facts["dependencies"]),
+        "DEPENDENCIES": facts["dependencies"],
         "BUILD_DATE": facts["built_at"],
         "LOGO_LIGHT": "assets/logo-light.png",
         "LOGO_DARK": "assets/logo-dark.png",
+    }
+    mapping = {
+        name: (value if name in _RAW_PLACEHOLDERS else _escape(value))
+        for name, value in values.items()
     }
     missing = sorted({name for name in _PLACEHOLDER.findall(template)} - set(mapping))
     if missing:
@@ -499,18 +510,47 @@ def rewrite_assets(page: str) -> str:
     return page
 
 
-def copy_assets(out_dir: Path) -> list[Path]:
-    copied: list[Path] = []
+def asset_sources() -> dict[str, Path]:
+    """Output-relative asset path -> the repository file it is copied from."""
+    sources: dict[str, Path] = {}
     for _, target_prefix, source in ASSET_SOURCES:
         if not source.is_dir():
             raise SiteError(f"asset directory is missing: {source}")
-        destination = out_dir / target_prefix
-        destination.mkdir(parents=True, exist_ok=True)
         for item in sorted(source.iterdir()):
             if item.is_file():
-                target = destination / item.name
-                shutil.copyfile(item, target)
-                copied.append(target)
+                sources[target_prefix + item.name] = item
+    return sources
+
+
+# A quoted or parenthesised `assets/...` path: a src/href value, a CSS url(),
+# or one of the logo paths a script names. The lookbehind keeps the promo
+# video's `.../user-attachments/assets/<id>` URL out of it.
+_ASSET_PATH = re.compile(r"""(?<=["'(])assets/[A-Za-z0-9._/-]+""")
+
+
+def referenced_assets(page: str) -> set[str]:
+    """Every asset path the page names, wherever it names it."""
+    return set(_ASSET_PATH.findall(page))
+
+
+def copy_assets(out_dir: Path, page: str) -> list[Path]:
+    """Copy the asset files the page references - not the whole folders.
+
+    The published tree is the page plus exactly what it uses, so unused app
+    artwork (favicons, touch icons) is not deployed by accident.
+    """
+    sources = asset_sources()
+    copied: list[Path] = []
+    for relative in sorted(referenced_assets(page)):
+        source = sources.get(relative)
+        if source is None:
+            raise SiteError(
+                f"the page references {relative}, which no asset directory provides"
+            )
+        target = out_dir / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+        copied.append(target)
     return copied
 
 
@@ -539,6 +579,12 @@ def validate(page: str, out_dir: Path, facts: dict) -> list[str]:
         problems.append(f"unfilled placeholder {placeholder}")
 
     anchors = set(re.findall(r'id="([^"]+)"', page))
+    missing_local: list[str] = []
+
+    def note_missing(ref: str) -> None:
+        if ref not in missing_local:
+            missing_local.append(ref)
+
     for match in list(_REF.finditer(page)) + list(_CSS_URL.finditer(page)):
         ref = html.unescape(match.group(1)).strip()
         if not ref:
@@ -555,13 +601,22 @@ def validate(page: str, out_dir: Path, facts: dict) -> list[str]:
         else:
             local = ref.split("#", 1)[0].split("?", 1)[0]
             if not (out_dir / local).is_file():
-                problems.append(f"local reference to a missing file: {ref}")
+                note_missing(ref)
 
-    if f"v{facts['version']}" not in page:
+    # Asset paths a script names carry no src/href attribute - the dark-mode
+    # logo is one - so they are checked on their own.
+    for relative in sorted(referenced_assets(page)):
+        if not (out_dir / relative).is_file():
+            note_missing(relative)
+
+    for ref in missing_local:
+        problems.append(f"local reference to a missing file: {ref}")
+
+    if _escape(f"v{facts['version']}") not in page:
         problems.append(f"the page does not show the release version v{facts['version']}")
-    if facts["download_url"] and facts["download_url"] not in page:
+    if facts["download_url"] and _escape(facts["download_url"]) not in page:
         problems.append("the installer URL is not on the page")
-    if facts["download_sha256"] not in page:
+    if _escape(facts["download_sha256"]) not in page:
         problems.append("the installer SHA-256 is not on the page")
     if _API_HOST.search(page):
         problems.append("the page still calls the GitHub API from the browser")
@@ -591,7 +646,7 @@ def build(
     if out_dir.exists():
         shutil.rmtree(out_dir)
     out_dir.mkdir(parents=True)
-    copy_assets(out_dir)
+    copy_assets(out_dir, page)
     (out_dir / "index.html").write_text(page, encoding="utf-8", newline="\n")
 
     problems = validate(page, out_dir, facts)

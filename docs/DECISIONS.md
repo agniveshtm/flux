@@ -745,8 +745,12 @@ now the survey half only. Everything else in this entry stands._
   calls the API) and fails on any of them; `pages.yml` runs it on `push` to
   main, on `release: published`, weekly and on dispatch, and smoke-checks the
   live page, its assets and the installer URL after deploying; `test.yml` runs
-  the same build on every pull request. *(Supersedes the "site fetches the
-  GitHub API directly" entry of 2026-10-10 and the `sed`-based `_site/`
+  the same build on every pull request. Every placeholder is escaped as it is
+  substituted — a release tag or asset URL is repository-controlled text, not
+  markup — and only the assets the page references are copied into `_site/`,
+  which is what keeps the output at the page plus four files. *(Supersedes the
+  "site fetches the GitHub API directly" entry of 2026-10-10 and the `sed`-based
+  `_site/`
   assembly in the 2026-10-02 Pages entry; the design-system and `_site/`
   rationales stand.)*
 

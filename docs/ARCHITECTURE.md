@@ -604,12 +604,15 @@ capability gates from the ffmpeg encoder tables and assumes the WebView2 print
 engine, so a runner with no ffmpeg computes the same 30 inputs / 20 targets /
 312 pairs the Windows build reports instead of its own subset.
 
-Release bodies are untrusted input. The builder escapes every string it writes
-(`html.escape`) and renders a body as a list of text items — never as markup —
-so a release title, body or commit subject cannot inject HTML. The page carries
-no `fetch`, no `innerHTML` and no GitHub API call: with JavaScript disabled it
-still shows the changelog, the commits and the download links. The one script
-left is the theme toggle and the logo swap.
+Release metadata is repository-controlled text, not markup. The builder escapes
+every placeholder value as it substitutes it (`html.escape`) — a tag, an asset
+name, a download URL or a digest cannot break out of its attribute or text
+context — and renders a release body as a list of escaped text items. Only the
+three blocks it built itself (the matrices, the changelog, the commits) are
+inserted as markup. The page carries no `fetch`, no `innerHTML` and no GitHub
+API call: with JavaScript disabled it still shows the changelog, the commits
+and the download links. The only scripts left are the anti-flash theme pick in
+the head and the toggle with the logo swap.
 
 ### Deployment
 

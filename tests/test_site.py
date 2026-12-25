@@ -66,6 +66,23 @@ def test_the_build_fills_every_placeholder_and_writes_the_assets(built) -> None:
     assert (out / "assets" / "fonts" / "Inter-Variable.ttf").is_file()
 
 
+def test_only_the_assets_the_page_uses_are_published(built) -> None:
+    """The deployed tree is the page plus what it references - nothing else."""
+    _, out, _ = built
+    published = sorted(
+        str(path.relative_to(out)).replace("\\", "/")
+        for path in out.rglob("*")
+        if path.is_file()
+    )
+    assert published == [
+        "assets/fonts/Inter-Variable.ttf",
+        "assets/logo-dark.png",
+        "assets/logo-light.png",
+        "assets/logo.svg",
+        "index.html",
+    ]
+
+
 def test_the_version_comes_from_the_release_not_from_the_repository(built) -> None:
     page, _, facts = built
     assert facts["version"] == site_fixture.VERSION
@@ -112,6 +129,26 @@ def test_release_bodies_are_escaped_and_rendered_as_lists(built) -> None:
     assert "What&#x27;s Changed" not in page, "the markdown heading is structure, not a bullet"
 
 
+def test_release_metadata_cannot_break_out_of_its_html_context(tmp_path: Path) -> None:
+    """A tag, asset name or URL is escaped in every placeholder, not just in bodies."""
+    payload = site_fixture.github_payload()
+    payload["releases"][0]["tag_name"] = 'v1.2.3" onload="x'
+    payload["releases"][0]["assets"][0]["browser_download_url"] = (
+        'https://example.invalid/a.exe?x="><script>alert(1)</script>&y=1'
+    )
+    path = tmp_path / "payload.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    out = tmp_path / "_site"
+    facts = build_site.build(out, TEMPLATE, path)
+    page = (out / "index.html").read_text(encoding="utf-8")
+
+    assert facts["version"] == '1.2.3" onload="x'
+    assert "<script>alert(1)</script>" not in page
+    assert 'onload="x' not in page
+    assert "&quot;" in page
+    assert "&amp;y=1" in page
+
+
 def test_commits_are_baked_in_with_links_and_escaped_subjects(built) -> None:
     page, _, _ = built
     assert 'href="https://github.com/agniveshtm/flux/commit/abcdef1"' in page
@@ -127,7 +164,8 @@ def test_the_page_makes_no_client_side_api_calls(built) -> None:
     assert "fetch(" not in page
     assert "XMLHttpRequest" not in page
     assert "innerHTML" not in page
-    # The one script left is the theme toggle.
+    # Two inline scripts remain: the anti-flash theme pick in the head and the
+    # theme toggle in the body. The GitHub fetch/render script is gone.
     assert page.count("<script>") == 2
 
 
@@ -341,6 +379,36 @@ def test_validate_catches_a_missing_local_asset(tmp_path: Path, payload_file: Pa
     assert any("assets/logo-dark.png" in problem for problem in problems)
 
 
+def test_validate_catches_an_asset_named_only_inside_a_script(
+    tmp_path: Path, payload_file: Path
+) -> None:
+    """The dark-mode logo is swapped in by script; it still has to be published."""
+    out, facts = _facts(tmp_path, payload_file)
+    page = (out / "index.html").read_text(encoding="utf-8")
+    (out / "assets" / "logo-light.png").unlink()
+    problems = build_site.validate(page, out, facts)
+    assert any("assets/logo-light.png" in problem for problem in problems)
+
+
+def test_copying_assets_refuses_a_reference_with_no_source(tmp_path: Path) -> None:
+    with pytest.raises(build_site.SiteError, match="assets/nope.png"):
+        build_site.copy_assets(tmp_path, '<img src="assets/nope.png" alt="">')
+
+
+def test_referenced_assets_ignores_urls_that_merely_contain_the_path() -> None:
+    page = (
+        '<link rel="icon" href="assets/logo.svg">'
+        "<style>@font-face { src: url('assets/fonts/Inter-Variable.ttf'); }</style>"
+        "<script>var LOGO = { light: 'assets/logo-light.png' };</script>"
+        '<video><source src="https://github.com/user-attachments/assets/abc-123" type="video/mp4"></video>'
+    )
+    assert build_site.referenced_assets(page) == {
+        "assets/logo.svg",
+        "assets/fonts/Inter-Variable.ttf",
+        "assets/logo-light.png",
+    }
+
+
 def test_validate_catches_a_leftover_placeholder(tmp_path: Path, payload_file: Path) -> None:
     out, facts = _facts(tmp_path, payload_file)
     page = (out / "index.html").read_text(encoding="utf-8") + "\n<!-- {{VERSION}} -->"
@@ -393,9 +461,24 @@ def test_pages_workflow_builds_with_the_generator_not_by_hand() -> None:
 
 
 def test_pages_workflow_covers_every_source_the_page_reads() -> None:
+    """Every input the builder reads is a rebuild trigger, not just the template."""
     text = PAGES_WORKFLOW.read_text(encoding="utf-8")
-    for path in ("docs/**", "src/flux/assets/**", "scripts/build-site.py", "pyproject.toml"):
-        assert path in text, f"{path} is not a rebuild trigger"
+    block = re.search(r"(?ms)^\s+paths:\n((?:[ \t]+- .*\n)+)", text)
+    assert block, "pages.yml has no push paths block"
+    listed = set(re.findall(r'-\s*"([^"]+)"', block.group(1)))
+    expected = {
+        "docs/**",
+        "scripts/build-site.py",
+        "pyproject.toml",
+        "src/flux/converter.py",
+        "src/flux/window.py",
+        "src/flux/services/**",
+        "src/flux/assets/**",
+        "src/flux/frontend/assets/fonts/**",
+        ".github/workflows/pages.yml",
+    }
+    missing = sorted(expected - listed)
+    assert not missing, f"pages.yml does not rebuild on {missing}"
 
 
 def test_the_post_deploy_smoke_check_tests_the_live_page_and_download() -> None:
