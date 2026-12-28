@@ -13,6 +13,30 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # The ancestry guard below compares the tagged commit with the
+          # default branch, so it needs history on both sides, not a
+          # one-commit clone.
+          fetch-depth: 0
+      - name: Verify the tagged commit is on main
+        # A tag can point at any commit, including an unreviewed one on a side
+        # branch, and pushing the tag is all it takes to publish. A tag whose
+        # commit is not an ancestor of the default branch fails here, before
+        # anything is built (issue #71). The tag/pyproject equality check below
+        # is about naming; this is about authorisation. The step stops the
+        # ordinary case - a tag pushed at an unreviewed commit through the
+        # workflow as it stands. GitHub runs the workflow from the tagged
+        # commit, so a tag author who also rewrites release.yml can remove it;
+        # the control outside the workflow is a repository ruleset limiting who
+        # may create v* tags (docs/ARCHITECTURE.md, Release).
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --force origin "+main:refs/remotes/origin/main"
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::${GITHUB_REF_NAME} points at ${GITHUB_SHA}, which is not on main"
+            exit 1
+          fi
+          echo "${GITHUB_REF_NAME} points at ${GITHUB_SHA}, an ancestor of main"
       - name: Verify tag matches pyproject.toml
         run: |
           tag_version="${GITHUB_REF_NAME#v}"
@@ -29,6 +53,16 @@ jobs:
   build-exe:
     needs: test
     runs-on: windows-latest
+    # The one job that can put a new release in front of every installed copy.
+    # Naming an environment gives a required-reviewer protection rule a place
+    # to attach in repository settings for a release that goes through this
+    # workflow (issue #71). It is not a hard gate on its own: GitHub runs the
+    # workflow from the tagged commit, so a tag author who can edit it can drop
+    # the environment name too. Restricting who may create v* tags with a
+    # repository ruleset is the control outside the workflow, and the reviewer
+    # step only becomes unremovable when the publishing credential is an
+    # environment secret instead of the default token.
+    environment: release
     permissions:
       contents: write
     steps:

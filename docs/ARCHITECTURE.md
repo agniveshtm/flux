@@ -164,8 +164,20 @@ the 100 MB cap. The toolchain is verified like the payload: `release.yml` and
 install it into a private folder (the `windows-latest` image ships its own
 unpinned copy, so a fallback to that would be the same hole), and every
 `actions/*` reference is pinned to a 40-character commit SHA - only the deploy
-job on Pages carries `pages: write` and `id-token: write`. The updater
-downloads the **installer** -
+job on Pages carries `pages: write` and `id-token: write`. A tag is not an
+authorisation on its own: the workflow's first check compares the tagged commit
+with the default branch (`git merge-base --is-ancestor "$GITHUB_SHA"
+origin/main`, on a full-history checkout) and fails the `test` job - which
+`build-exe` needs - when the commit is not on `main`, and `build-exe` names a
+`release` environment so a required-reviewer protection rule can attach to the
+one job that holds `contents: write` (issue #71). Both live in the workflow the
+tagged commit runs, so they stop the ordinary case - a tag pushed at an
+unreviewed commit through the release workflow as it stands - and neither
+survives a tag author who rewrites `release.yml`: the control outside the
+workflow is a repository ruleset restricting who may create `v*` tags, and the
+environment rule only becomes unremovable when the publish credential is an
+environment secret rather than the default token. The
+updater downloads the **installer** -
 `pick_setup_asset` refuses to fall back to the portable exe - into the OS
 temp dir (`flux-update/`), streamed in chunks to a `.part` file that is
 renamed only when complete. Everything the payload supplies is validated before

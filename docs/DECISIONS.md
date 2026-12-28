@@ -789,6 +789,39 @@ now the survey half only. Everything else in this entry stands._
   every download link; `prefers-reduced-motion` disables the transitions, the
   settle animation and the hover lifts.
 
+## 2026-12-25 — A release tag must point at a commit on main
+
+- **Decision:** the `test` job of `release.yml` (which `build-exe` needs) checks
+  out full history and fails unless `git merge-base --is-ancestor "$GITHUB_SHA"
+  origin/main`; `build-exe` — the only job holding `contents: write` — names a
+  `release` environment so a required-reviewer protection rule can be put in
+  front of it in repository settings.
+- **Alternatives:** restricting who may create tags in a ruleset; triggering the
+  release from `main` instead of a tag; relying on branch protection alone.
+- **Why:** the workflow triggers on any `v*` tag and its only gate was the
+  tag-against-`pyproject.toml` equality — a naming check, not an authorisation.
+  A collaborator who could create a tag could publish unreviewed code, and the
+  in-app updater of every installed copy then offers and installs it (audit
+  finding F-0301db3c07, issue #71). The guard and the named environment stop
+  the ordinary case — a tag pushed at an unreviewed commit through the release
+  workflow as it stands. Neither holds against a tag author who also rewrites
+  `release.yml`: GitHub runs the workflow from the tagged commit, so that
+  commit can delete the step and the `environment:` line alike. The control
+  outside the workflow is a repository ruleset restricting who may create
+  `v*` tags; the environment rule only becomes unremovable when the publish
+  credential is an environment secret instead of the default token.
+- **Consequence:** a side-branch tag fails the release in its first job, before
+  anything is built, unless the tagged commit rewrote the workflow. The reviewer
+  gate only bites once a protection rule requiring reviewers is set on the
+  `release` environment in repository settings — a documented step, not
+  something the repository can enforce, and one a tag author can sidestep by
+  dropping the environment name until the credential lives in that environment.
+  `tests/test_packaging.py` pins the guard's exact polarity, the absence of
+  `continue-on-error`, the publishing job's `needs: test`, the full-history
+  checkout and the exact `release` environment name, and executes the
+  workflow's own `run:` script against a real temporary repository that accepts
+  a tag on `main` and rejects a side-branch tag.
+
 
 
 

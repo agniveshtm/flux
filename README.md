@@ -319,7 +319,7 @@ git tag v0.7.1
 git push origin v0.7.1
 ```
 
-`release.yml` then verifies that the tag, `pyproject.toml` and `flux.__version__` all agree, runs the test suite, builds the onedir bundle (`dist\flux\`, smoke-tested via `--version`), stages the vendored ffmpeg sidecar into `dist\`, zips the portable folder, compiles the installer with that version, enforces the 100 MB size cap, publishes the installer's SHA-256 beside it (the digest the updater verifies before installing), and uploads those files — plus the optional sidecar and its licence — to the release with auto-generated notes. The tag version is what the updater compares against, so the three-way check is what keeps updates working for everyone already installed.
+`release.yml` then verifies that the tag, `pyproject.toml` and `flux.__version__` all agree, checks that the tagged commit is an ancestor of `main`, runs the test suite, builds the onedir bundle (`dist\flux\`, smoke-tested via `--version`), stages the vendored ffmpeg sidecar into `dist\`, zips the portable folder, compiles the installer with that version, enforces the 100 MB size cap, publishes the installer's SHA-256 beside it (the digest the updater verifies before installing), and uploads those files — plus the optional sidecar and its licence — to the release with auto-generated notes. The tag version is what the updater compares against, so the three-way check is what keeps updates working for everyone already installed.
 
 ## Documentation
 

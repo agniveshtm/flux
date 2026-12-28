@@ -26,6 +26,8 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -347,6 +349,187 @@ def test_release_workflow_ships_the_onedir_build_as_a_zip() -> None:
     )
     assert "Compress-Archive" in text, "the portable onedir folder is never zipped"
     assert "dist/flux-windows-x64.zip" in text, "the portable archive is not published"
+
+
+# --- release authorisation (issue #71) ----------------------------------------
+
+
+def test_release_workflow_checks_the_tag_is_an_ancestor_of_main() -> None:
+    """A tag on a side-branch commit must not publish a release.
+
+    The workflow triggers on any `v*` tag and the tag/pyproject check is only
+    about naming; without the ancestry guard a collaborator who can create a
+    tag can publish unreviewed code - and every installed copy's updater then
+    offers it (issue #71). The guard runs in the workflow the tagged commit
+    carries, so it stops the ordinary case, not a tag author who rewrites
+    release.yml; a repository ruleset on tag creation is the control for that.
+    """
+    text = RELEASE_WORKFLOW.read_text(encoding="utf-8")
+    guard_at = text.index("Verify the tagged commit is on main")
+    assert guard_at < text.index("\n  build-exe:")
+    guard = text[guard_at:text.index("Verify tag matches pyproject.toml")]
+    assert "git fetch" in guard and "+main:refs/remotes/origin/main" in guard
+    # The polarity, not just the command: `if git merge-base ...` would accept
+    # side-branch tags and reject main ones.
+    assert 'if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then' in guard
+    assert "exit 1" in guard, "the guard must fail the job, not just report"
+    assert "continue-on-error" not in guard, (
+        "a soft-failing guard cannot gate the release"
+    )
+    # A one-commit clone has no history to test ancestry against.
+    assert "fetch-depth: 0" in text[:guard_at], "the guarding checkout is shallow"
+
+    # The guard only gates the publish if the publish job actually needs it and
+    # the job carrying it cannot fail softly.
+    test_job = text[text.index("\n  test:"):text.index("\n  build-exe:")]
+    assert "continue-on-error" not in test_job, "the test job must not fail softly"
+    build_job = text[text.index("\n  build-exe:"):]
+    assert re.search(r"^    needs:\s*test\s*$", build_job, re.M), (
+        "build-exe does not depend on the test job, so a failed guard would "
+        "not stop the publish"
+    )
+
+
+def test_the_publishing_job_names_the_release_environment() -> None:
+    """The reviewer rule is configured on one environment, by name.
+
+    Renaming it (to `staging`, say) would detach build-exe from the rule and
+    leave the test passing; only the exact name pins the gate (issue #71).
+    """
+    text = RELEASE_WORKFLOW.read_text(encoding="utf-8")
+    build = text[text.index("\n  build-exe:"):]
+    assert re.search(r"^    environment:\s*release\s*$", build, re.M), (
+        "build-exe must name the `release` environment - the one a "
+        "required-reviewer protection rule is attached to in repository settings"
+    )
+
+
+def _guard_script() -> str:
+    """The guard step's `run:` script exactly as release.yml carries it."""
+    text = RELEASE_WORKFLOW.read_text(encoding="utf-8")
+    start = text.index("Verify the tagged commit is on main")
+    run_at = text.index("run: |", start)
+    lines = text[run_at:].splitlines()[1:]
+    body: list[str] = []
+    indent: int | None = None
+    for line in lines:
+        if not line.strip():
+            body.append("")
+            continue
+        current = len(line) - len(line.lstrip())
+        if indent is None:
+            indent = current
+        if current < indent:
+            break
+        body.append(line[indent:])
+    return "\n".join(body).strip() + "\n"
+
+
+def _bash() -> str | None:
+    """A POSIX shell to run the workflow's bash step with.
+
+    Git for Windows ships one and is checked first: the `bash` that Windows
+    puts on PATH is the WSL launcher, which is not the shell GitHub runs.
+    """
+    for candidate in (
+        os.environ.get("GIT_BASH"),
+        r"C:\Program Files\Git\bin\bash.exe",
+        r"C:\Program Files\Git\usr\bin\bash.exe",
+    ):
+        if candidate and Path(candidate).is_file():
+            return candidate
+    return shutil.which("bash")
+
+
+def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess:
+    env = dict(os.environ)
+    env.update(
+        {
+            "GIT_AUTHOR_NAME": "flux-test",
+            "GIT_AUTHOR_EMAIL": "flux-test@example.invalid",
+            "GIT_COMMITTER_NAME": "flux-test",
+            "GIT_COMMITTER_EMAIL": "flux-test@example.invalid",
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_SYSTEM": os.devnull,
+        }
+    )
+    return subprocess.run(
+        ["git", *args], cwd=str(cwd), env=env, capture_output=True, text=True
+    )
+
+
+def _run_guard(checkout: Path) -> subprocess.CompletedProcess:
+    """Run the workflow's own guard script against this checkout.
+
+    The `run:` step is extracted from release.yml and executed as it stands -
+    not a copy of its commands - so inverting the test or dropping the fetch
+    fails here too. GITHUB_SHA is the checked-out commit, which is what
+    actions/checkout leaves the tag pointing at.
+    """
+    bash = _bash()
+    if bash is None:
+        pytest.skip("no POSIX bash available to run the release workflow's guard step")
+    (checkout / "guard.sh").write_text(_guard_script(), encoding="utf-8", newline="\n")
+    env = dict(os.environ)
+    env.update(
+        {
+            "GITHUB_SHA": _git(checkout, "rev-parse", "HEAD").stdout.strip(),
+            "GITHUB_REF_NAME": "v9.9.9",
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_SYSTEM": os.devnull,
+        }
+    )
+    return subprocess.run(
+        [bash, "guard.sh"], cwd=str(checkout), env=env, capture_output=True, text=True
+    )
+
+
+def test_the_ancestry_guard_accepts_a_tag_on_main_and_rejects_a_side_branch(
+    tmp_path: Path,
+) -> None:
+    """Run the workflow's guard script on a real repo: main passes, side fails."""
+    remote = tmp_path / "remote.git"
+    assert _git(tmp_path, "init", "--bare", str(remote)).returncode == 0
+
+    work = tmp_path / "work"
+    assert _git(tmp_path, "init", "-b", "main", str(work)).returncode == 0
+    assert _git(work, "remote", "add", "origin", str(remote)).returncode == 0
+    (work / "app.txt").write_text("v1\n", encoding="utf-8")
+    assert _git(work, "add", "app.txt").returncode == 0
+    assert _git(work, "commit", "-m", "on main").returncode == 0
+    main_sha = _git(work, "rev-parse", "HEAD").stdout.strip()
+    assert _git(work, "push", "origin", "main").returncode == 0
+
+    assert _git(work, "checkout", "-b", "side").returncode == 0
+    (work / "app.txt").write_text("unreviewed\n", encoding="utf-8")
+    assert _git(work, "commit", "-am", "side branch work").returncode == 0
+    side_sha = _git(work, "rev-parse", "HEAD").stdout.strip()
+    assert _git(work, "push", "origin", "side").returncode == 0
+
+    # Single-branch clones: the only origin/main these checkouts get is the one
+    # the guard's own fetch creates, so dropping that fetch fails the test.
+    on_main = tmp_path / "checkout-main"
+    assert _git(
+        tmp_path, "clone", "--branch", "side", "--single-branch", str(remote), str(on_main)
+    ).returncode == 0
+    assert _git(on_main, "checkout", main_sha).returncode == 0
+    accepted = _run_guard(on_main)
+    assert accepted.returncode == 0, (
+        "a tag on a main commit must pass the guard:\n"
+        + accepted.stdout + accepted.stderr
+    )
+
+    on_side = tmp_path / "checkout-side"
+    assert _git(
+        tmp_path, "clone", "--branch", "side", "--single-branch", str(remote), str(on_side)
+    ).returncode == 0
+    assert _git(on_side, "checkout", side_sha).returncode == 0
+    rejected = _run_guard(on_side)
+    assert rejected.returncode != 0, (
+        "a tag on a side-branch commit passed the ancestry guard:\n"
+        + rejected.stdout + rejected.stderr
+    )
+    assert "not on main" in rejected.stdout
 
 
 # --- CI supply chain (issues #56, #59) ----------------------------------------
