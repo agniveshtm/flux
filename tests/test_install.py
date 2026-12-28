@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 import flux.services.ffmpeg as ffmpeg_module
+from flux.services.updater import sha256_file
 from flux.window import FluxAPI
 
 # Every switch installUpdate must pass. Documented in Inno Setup's
@@ -60,6 +61,16 @@ def on_windows(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200, raising=False)
 
 
+def _arm(api: FluxAPI, setup: Path) -> None:
+    """Hand installUpdate a downloaded installer the way a download would.
+
+    Since issue #73 the launch re-verifies the file against the published
+    digest the download was verified against, so both travel together.
+    """
+    api._downloaded_setup = setup
+    api._downloaded_sha256 = sha256_file(setup)
+
+
 def _capture_install(api: FluxAPI, monkeypatch: pytest.MonkeyPatch) -> list[str]:
     captured: list[list[str]] = []
 
@@ -79,7 +90,7 @@ def test_install_passes_every_unattended_flag(
     setup_exe: Path, monkeypatch: pytest.MonkeyPatch, on_windows: None
 ) -> None:
     api = FluxAPI()
-    api._downloaded_setup = setup_exe
+    _arm(api, setup_exe)
 
     args = _capture_install(api, monkeypatch)
 
@@ -91,7 +102,7 @@ def test_install_targets_the_downloaded_setup(
     setup_exe: Path, monkeypatch: pytest.MonkeyPatch, on_windows: None
 ) -> None:
     api = FluxAPI()
-    api._downloaded_setup = setup_exe
+    _arm(api, setup_exe)
 
     args = _capture_install(api, monkeypatch)
 
@@ -105,7 +116,7 @@ def test_install_runs_detached(
     api = FluxAPI()
     setup = tmp_path / "flux-setup-9.9.9.exe"
     setup.write_bytes(b"MZ")
-    api._downloaded_setup = setup
+    _arm(api, setup)
 
     seen: dict = {}
 
@@ -120,6 +131,40 @@ def test_install_runs_detached(
     flags = seen.get("creationflags", 0)
     assert flags & subprocess.DETACHED_PROCESS
     assert flags & subprocess.CREATE_NEW_PROCESS_GROUP
+
+
+def test_install_refuses_an_installer_swapped_since_the_download(
+    setup_exe: Path, monkeypatch: pytest.MonkeyPatch, on_windows: None
+) -> None:
+    """A file replaced in the temp dir after the download must not be launched."""
+    api = FluxAPI()
+    _arm(api, setup_exe)
+    setup_exe.write_bytes(b"attacker payload")
+    monkeypatch.setattr(
+        subprocess, "Popen", lambda *a, **k: pytest.fail("launched a swapped installer")
+    )
+    monkeypatch.setattr(api, "_destroy_window_for_update", lambda: None)
+
+    result = api.installUpdate()
+
+    assert result.get("code") == "CHECKSUM_MISMATCH"
+    assert "no longer matches" in result.get("message", "")
+
+
+def test_install_refuses_a_download_without_a_verified_digest(
+    setup_exe: Path, monkeypatch: pytest.MonkeyPatch, on_windows: None
+) -> None:
+    """No published digest on record means no launch, even for a fresh file."""
+    api = FluxAPI()
+    api._downloaded_setup = setup_exe
+    api._downloaded_sha256 = None
+    monkeypatch.setattr(
+        subprocess, "Popen", lambda *a, **k: pytest.fail("launched an unverified installer")
+    )
+
+    result = api.installUpdate()
+
+    assert result.get("code") == "NOT_VERIFIED"
 
 
 def test_install_refuses_without_a_download(
