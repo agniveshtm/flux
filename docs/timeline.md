@@ -520,4 +520,10 @@ through as literals. Tested in Git Bash - curl receives exactly two arguments.
 
 - Tests 408 → 415 (screenshots published and theme-swapped, the donut's rings matching the registry, the served image ring, the preselected slice, colour stability across rings, and two validator failure modes), all green; seven new guards falsified one at a time; and a Playwright pass over the built page: real-mouse hover floats the slice and sweeps the needle, a real click selects, clicking the puck cycles all four rings, keyboard focus + Enter and Space select, light/dark swaps the screenshot and the ring's well colour, the hero is side-by-side at 1280px and stacked without overflow at 390px, the page still renders the whole image ring with JavaScript disabled, reduced motion kills the transforms, and the console reports zero errors or warnings.
 
+## 2026-12-25 (Releases are gated on main — issue #71)
+
+- **The release job checks the tag is an ancestor of `main` before it builds anything.** `release.yml` triggers on any `v*` tag and its only gate was the tag-against-`pyproject.toml` equality — a naming check, not an authorisation — so a collaborator who could create a tag could publish unreviewed code, which every installed copy's updater then offers (audit finding F-0301db3c07). The `test` job now checks out full history, fetches `main` and fails unless `git merge-base --is-ancestor "$GITHUB_SHA" origin/main`; `build-exe` also names a `release` environment so a required-reviewer rule can stand in front of the only job holding `contents: write` — the half GitHub enforces, since a tagged commit can edit the workflow it runs.
+
+- Tests 419 → 422 (`test_packaging.py`: the guard, the full-history checkout, the environment name, plus a real-git round that accepts a tag on main and rejects a side-branch tag), all green; five mutations falsified one at a time.
+
 

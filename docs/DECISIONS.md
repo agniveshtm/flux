@@ -789,6 +789,31 @@ now the survey half only. Everything else in this entry stands._
   every download link; `prefers-reduced-motion` disables the transitions, the
   settle animation and the hover lifts.
 
+## 2026-12-25 — A release tag must point at a commit on main
+
+- **Decision:** the `test` job of `release.yml` (which `build-exe` needs) checks
+  out full history and fails unless `git merge-base --is-ancestor "$GITHUB_SHA"
+  origin/main`; `build-exe` — the only job holding `contents: write` — names a
+  `release` environment so a required-reviewer protection rule can be put in
+  front of it in repository settings.
+- **Alternatives:** restricting who may create tags in a ruleset; triggering the
+  release from `main` instead of a tag; relying on branch protection alone.
+- **Why:** the workflow triggers on any `v*` tag and its only gate was the
+  tag-against-`pyproject.toml` equality — a naming check, not an authorisation.
+  A collaborator who could create a tag could publish unreviewed code, and the
+  in-app updater of every installed copy then offers and installs it (audit
+  finding F-0301db3c07, issue #71). The ancestry guard closes the ordinary
+  case; the named environment is the half GitHub enforces, since a tagged
+  commit can edit the workflow it runs and drop any check the workflow itself
+  contains.
+- **Consequence:** a tag on a side-branch commit fails the release in its first
+  job, before anything is built. The reviewer gate only bites once a protection
+  rule requiring reviewers is set on the `release` environment in repository
+  settings — a documented step, not something the repository can enforce.
+  `tests/test_packaging.py` pins the guard, the full-history checkout and the
+  environment name, and runs the two git commands against a real temporary
+  repository that accepts a tag on `main` and rejects a side-branch tag.
+
 
 
 

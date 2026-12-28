@@ -13,6 +13,25 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # The ancestry guard below compares the tagged commit with the
+          # default branch, so it needs history on both sides, not a
+          # one-commit clone.
+          fetch-depth: 0
+      - name: Verify the tagged commit is on main
+        # A tag can point at any commit, including an unreviewed one on a side
+        # branch, and pushing the tag is all it takes to publish. The release
+        # goes out only for a commit that is an ancestor of the default branch
+        # (issue #71). The tag/pyproject equality check below is about naming;
+        # this is about authorisation.
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --force origin "+main:refs/remotes/origin/main"
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::${GITHUB_REF_NAME} points at ${GITHUB_SHA}, which is not on main"
+            exit 1
+          fi
+          echo "${GITHUB_REF_NAME} points at ${GITHUB_SHA}, an ancestor of main"
       - name: Verify tag matches pyproject.toml
         run: |
           tag_version="${GITHUB_REF_NAME#v}"
@@ -29,6 +48,11 @@ jobs:
   build-exe:
     needs: test
     runs-on: windows-latest
+    # The one job that can put a new release in front of every installed copy.
+    # Naming the environment is what lets a required-reviewer protection rule
+    # stand in front of it in repository settings - GitHub enforces that rule,
+    # so a tagged commit that edits this workflow cannot remove it (issue #71).
+    environment: release
     permissions:
       contents: write
     steps:

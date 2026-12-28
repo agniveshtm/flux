@@ -26,6 +26,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -347,6 +348,105 @@ def test_release_workflow_ships_the_onedir_build_as_a_zip() -> None:
     )
     assert "Compress-Archive" in text, "the portable onedir folder is never zipped"
     assert "dist/flux-windows-x64.zip" in text, "the portable archive is not published"
+
+
+# --- release authorisation (issue #71) ----------------------------------------
+
+
+def test_release_workflow_checks_the_tag_is_an_ancestor_of_main() -> None:
+    """A tag on a side-branch commit must not publish a release.
+
+    The workflow triggers on any `v*` tag and the tag/pyproject check is only
+    about naming; without the ancestry guard a collaborator who can create a
+    tag can publish unreviewed code - and every installed copy's updater then
+    offers it (issue #71).
+    """
+    text = RELEASE_WORKFLOW.read_text(encoding="utf-8")
+    guard_at = text.index("Verify the tagged commit is on main")
+    # The guard runs in the `test` job, which `build-exe` (contents: write)
+    # needs, so nothing is built or published when it fails.
+    assert guard_at < text.index("\n  build-exe:")
+    guard = text[guard_at:text.index("Verify tag matches pyproject.toml")]
+    assert "git fetch" in guard and "+main:refs/remotes/origin/main" in guard
+    assert 'git merge-base --is-ancestor "$GITHUB_SHA" origin/main' in guard
+    assert "exit 1" in guard, "the guard must fail the job, not just report"
+    # A one-commit clone has no history to test ancestry against.
+    assert "fetch-depth: 0" in text[:guard_at], "the guarding checkout is shallow"
+
+
+def test_the_publishing_job_names_an_environment() -> None:
+    """The GitHub-enforced half of the gate: a reviewer rule can sit in front of
+    the one job holding contents: write (issue #71)."""
+    text = RELEASE_WORKFLOW.read_text(encoding="utf-8")
+    build = text[text.index("\n  build-exe:"):]
+    assert re.search(r"^    environment:\s*\S+\s*$", build, re.M), (
+        "build-exe declares no environment, so no required-reviewer rule can "
+        "stand in front of it"
+    )
+
+
+def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess:
+    env = dict(os.environ)
+    env.update(
+        {
+            "GIT_AUTHOR_NAME": "flux-test",
+            "GIT_AUTHOR_EMAIL": "flux-test@example.invalid",
+            "GIT_COMMITTER_NAME": "flux-test",
+            "GIT_COMMITTER_EMAIL": "flux-test@example.invalid",
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_SYSTEM": os.devnull,
+        }
+    )
+    return subprocess.run(
+        ["git", *args], cwd=str(cwd), env=env, capture_output=True, text=True
+    )
+
+
+def _run_guard(checkout: Path) -> int:
+    """The guard's two git commands, run against a real repository.
+
+    HEAD stands in for $GITHUB_SHA: actions/checkout leaves the tagged commit
+    checked out, so the two are the same commit.
+    """
+    fetched = _git(checkout, "fetch", "--no-tags", "--force", "origin",
+                   "+main:refs/remotes/origin/main")
+    assert fetched.returncode == 0, fetched.stderr
+    return _git(checkout, "merge-base", "--is-ancestor", "HEAD", "origin/main").returncode
+
+
+def test_the_ancestry_guard_accepts_a_tag_on_main_and_rejects_a_side_branch(
+    tmp_path: Path,
+) -> None:
+    """Run the guard's commands on a real repo: on-main passes, side branch fails."""
+    remote = tmp_path / "remote.git"
+    assert _git(tmp_path, "init", "--bare", str(remote)).returncode == 0
+
+    work = tmp_path / "work"
+    assert _git(tmp_path, "init", "-b", "main", str(work)).returncode == 0
+    assert _git(work, "remote", "add", "origin", str(remote)).returncode == 0
+    (work / "app.txt").write_text("v1\n", encoding="utf-8")
+    assert _git(work, "add", "app.txt").returncode == 0
+    assert _git(work, "commit", "-m", "on main").returncode == 0
+    main_sha = _git(work, "rev-parse", "HEAD").stdout.strip()
+    assert _git(work, "push", "origin", "main").returncode == 0
+
+    assert _git(work, "checkout", "-b", "side").returncode == 0
+    (work / "app.txt").write_text("unreviewed\n", encoding="utf-8")
+    assert _git(work, "commit", "-am", "side branch work").returncode == 0
+    side_sha = _git(work, "rev-parse", "HEAD").stdout.strip()
+    assert _git(work, "push", "origin", "side").returncode == 0
+
+    on_main = tmp_path / "checkout-main"
+    assert _git(tmp_path, "clone", str(remote), str(on_main)).returncode == 0
+    assert _git(on_main, "checkout", main_sha).returncode == 0
+    assert _run_guard(on_main) == 0, "a tag on a main commit must pass the guard"
+
+    on_side = tmp_path / "checkout-side"
+    assert _git(tmp_path, "clone", str(remote), str(on_side)).returncode == 0
+    assert _git(on_side, "checkout", side_sha).returncode == 0
+    assert _run_guard(on_side) != 0, (
+        "a tag on a side-branch commit passed the ancestry guard"
+    )
 
 
 # --- CI supply chain (issues #56, #59) ----------------------------------------
