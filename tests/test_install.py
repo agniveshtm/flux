@@ -67,8 +67,7 @@ def _arm(api: FluxAPI, setup: Path) -> None:
     Since issue #73 the launch re-verifies the file against the published
     digest the download was verified against, so both travel together.
     """
-    api._downloaded_setup = setup
-    api._downloaded_sha256 = sha256_file(setup)
+    api._downloaded_update = (setup, sha256_file(setup))
 
 
 def _capture_install(api: FluxAPI, monkeypatch: pytest.MonkeyPatch) -> list[str]:
@@ -156,8 +155,7 @@ def test_install_refuses_a_download_without_a_verified_digest(
 ) -> None:
     """No published digest on record means no launch, even for a fresh file."""
     api = FluxAPI()
-    api._downloaded_setup = setup_exe
-    api._downloaded_sha256 = None
+    api._downloaded_update = (setup_exe, "")
     monkeypatch.setattr(
         subprocess, "Popen", lambda *a, **k: pytest.fail("launched an unverified installer")
     )
@@ -173,7 +171,7 @@ def test_install_refuses_without_a_download(
     # The NOT_DOWNLOADED check runs before the platform guard, so this holds on
     # every platform without pretending to be Windows.
     api = FluxAPI()
-    api._downloaded_setup = None
+    api._downloaded_update = None
 
     result = api.installUpdate()
 
@@ -188,7 +186,7 @@ def test_install_refuses_off_windows(
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: pytest.fail("launched"))
     api = FluxAPI()
-    api._downloaded_setup = setup_exe
+    api._downloaded_update = (setup_exe, sha256_file(setup_exe))
 
     result = api.installUpdate()
 

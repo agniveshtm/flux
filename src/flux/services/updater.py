@@ -20,6 +20,7 @@ the streamed bytes must match it, or the file is discarded.
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -385,6 +386,11 @@ class Updater:
         they may be written). The streamed bytes must then match the published
         digest, so an unverifiable or substituted installer is never returned.
         """
+        # Cleared before anything else: any refusal below - including the
+        # up-front validation ones - must not leave an earlier download's
+        # digest looking like the outcome of this attempt.
+        self.last_verified_sha256 = ""
+
         if not info.asset_url:
             raise UpdateError(
                 "NO_ASSET",
@@ -418,7 +424,6 @@ class Updater:
         # Fetched before the installer, so the value the bytes are compared
         # against cannot be influenced by whatever delivers those bytes.
         expected_sha256 = self._fetch_checksum(info.asset_sha256_url, filename)
-        self.last_verified_sha256 = ""
 
         # The temp dir is writable for both an installed and a portable copy
         # of the app, unlike the directory the executable happens to live in.
@@ -481,7 +486,12 @@ class Updater:
                 raise UpdateError(
                     "NETWORK_ERROR", f"The download failed (HTTP {exc.code})."
                 ) from exc
-            except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            except (
+                urllib.error.URLError,
+                TimeoutError,
+                OSError,
+                http.client.HTTPException,
+            ) as exc:
                 raise UpdateError("NETWORK_ERROR", "The update download failed.") from exc
 
             # A Content-Length mismatch means a truncated body the socket layer
@@ -494,7 +504,13 @@ class Updater:
             # Integrity: the file that reaches the installer is the one whose bytes
             # match the published digest. A mismatch means the payload was not the
             # artifact the release published, so it is deleted, not repaired.
-            if sha256_file(partial) != expected_sha256:
+            try:
+                downloaded_digest = sha256_file(partial)
+            except OSError as exc:
+                raise UpdateError(
+                    "WRITE_ERROR", "Could not verify the downloaded update."
+                ) from exc
+            if downloaded_digest != expected_sha256:
                 raise UpdateError(
                     "CHECKSUM_MISMATCH",
                     "The downloaded update failed its integrity check and was discarded.",
@@ -510,9 +526,12 @@ class Updater:
                 raise UpdateError(
                     "WRITE_ERROR", "Could not save the downloaded update."
                 ) from exc
-        except UpdateError:
+        except BaseException:
             # Every refusal leaves nothing behind - the staging directory is
-            # private to this download, so it goes too.
+            # private to this download, so it goes too. BaseException, not
+            # UpdateError: an unexpected failure (a read that raises something
+            # other than OSError, a cancelled download) must not leak the
+            # partial file either.
             _discard_download(staging_dir, partial, target)
             raise
 

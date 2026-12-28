@@ -159,14 +159,15 @@ class FluxAPI:
 
         # In-app update state (see the checkForUpdate/downloadUpdate/
         # installUpdate methods below). _download_lock is held for the whole
-        # download so a double-clicked "Download update" starts one stream,
-        # and _downloaded_setup remembers the installer path to hand to
-        # installUpdate - together with the published digest it was verified
-        # against, which installUpdate checks again at launch (issue #73).
+        # download so a double-clicked "Download update" starts one stream, and
+        # _downloaded_update holds the installer path together with the
+        # published digest it was verified against, which installUpdate checks
+        # again at launch (issue #73). One attribute rather than two: a reader
+        # takes the pair atomically instead of possibly pairing a new path with
+        # the previous download's digest.
         self._updater = Updater(current_version=__version__)
         self._update_info: UpdateInfo | None = None
-        self._downloaded_setup: Path | None = None
-        self._downloaded_sha256: str | None = None
+        self._downloaded_update: tuple[Path, str] | None = None
         self._download_lock = threading.Lock()
         self._update_last_emit = 0.0
 
@@ -1005,11 +1006,11 @@ class FluxAPI:
                 }
             )
         else:
-            self._downloaded_setup = path
-            # The digest the download was verified against - the published one
-            # from the release metadata, not a re-hash of the staged bytes - so
-            # installUpdate can tell whether the file changed since.
-            self._downloaded_sha256 = self._updater.last_verified_sha256 or None
+            # The path and the digest the download was verified against - the
+            # published one from the release metadata, not a re-hash of the
+            # staged bytes - are stored as one pair, so installUpdate can never
+            # read a new path beside the previous download's digest.
+            self._downloaded_update = (path, self._updater.last_verified_sha256)
             self._emit_update_progress({"phase": "downloaded", "progress": 100})
         finally:
             self._download_lock.release()
@@ -1064,9 +1065,10 @@ class FluxAPI:
         (the .iss [Run] section owns relaunching). /NORESTART avoids a silent
         install raising a "Reboot now?" message box.
         """
-        setup_path = self._downloaded_setup
-        if setup_path is None or not Path(setup_path).is_file():
+        downloaded = self._downloaded_update
+        if downloaded is None or not Path(downloaded[0]).is_file():
             return self._error("NOT_DOWNLOADED", "Download the update before installing it.")
+        setup_path, expected = downloaded
 
         # Every release artifact is a Windows installer (installer/flux.iss), so
         # on any other platform there is nothing this action could run: refuse
@@ -1082,7 +1084,6 @@ class FluxAPI:
         # access there could have swapped it in between. Check it again at the
         # moment of launch, against the published digest the download was
         # verified against (issue #73).
-        expected = self._downloaded_sha256
         if not expected:
             return self._error(
                 "NOT_VERIFIED",

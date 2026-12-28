@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
 from pathlib import Path
 
 import pytest
@@ -437,3 +438,73 @@ class TestDownloadGuards:
         with pytest.raises(UpdateError) as excinfo:
             Updater("0.1.0").download(self._info(self._ASSET_URL, checksum_url))
         assert excinfo.value.code == "WRITE_ERROR"
+
+    def test_a_refused_attempt_clears_the_previous_verified_digest(self) -> None:
+        """A refusal must not leave an earlier download's digest looking current."""
+        service = Updater("0.1.0")
+        service.last_verified_sha256 = "f" * 64
+        with pytest.raises(UpdateError) as excinfo:
+            # Refused by the up-front checks: no network, no disk.
+            service.download(self._info(self._ASSET_URL))
+        assert excinfo.value.code == "NO_CHECKSUM"
+        assert service.last_verified_sha256 == ""
+
+    def test_an_unexpected_failure_still_removes_the_staging_directory(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        body = b"installer-bytes"
+        checksum_url = f"{self._ASSET_URL}{CHECKSUM_SUFFIX}"
+        _stub_network(
+            monkeypatch,
+            tmp_path,
+            {
+                checksum_url: (
+                    f"{hashlib.sha256(body).hexdigest()}  flux-setup-0.2.0.exe\n"
+                ).encode(),
+                self._ASSET_URL: body,
+            },
+        )
+
+        def boom(path: Path) -> str:
+            raise RuntimeError("unexpected hiccup")
+
+        monkeypatch.setattr(updater, "sha256_file", boom)
+        with pytest.raises(RuntimeError):
+            Updater("0.1.0").download(self._info(self._ASSET_URL, checksum_url))
+        assert list(tmp_path.iterdir()) == []
+
+    def test_a_truncated_read_is_a_network_error_and_cleans_up(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """A body read that raises IncompleteRead is not an OSError."""
+        body = b"installer-bytes"
+        checksum_url = f"{self._ASSET_URL}{CHECKSUM_SUFFIX}"
+        _stub_network(
+            monkeypatch,
+            tmp_path,
+            {
+                checksum_url: (
+                    f"{hashlib.sha256(body).hexdigest()}  flux-setup-0.2.0.exe\n"
+                ).encode(),
+                self._ASSET_URL: body,
+            },
+        )
+        original = updater.urllib.request.urlopen
+
+        def broken_urlopen(request: object, timeout: float | None = None) -> _FakeResponse:
+            url = str(getattr(request, "full_url", request))
+            if url != self._ASSET_URL:
+                return original(request, timeout)
+            response = _FakeResponse(body, url)
+
+            def broken_read(size: int = -1) -> bytes:
+                raise http.client.IncompleteRead(b"half")
+
+            response.read = broken_read  # type: ignore[method-assign]
+            return response
+
+        monkeypatch.setattr(updater.urllib.request, "urlopen", broken_urlopen)
+        with pytest.raises(UpdateError) as excinfo:
+            Updater("0.1.0").download(self._info(self._ASSET_URL, checksum_url))
+        assert excinfo.value.code == "NETWORK_ERROR"
+        assert list(tmp_path.iterdir()) == []
