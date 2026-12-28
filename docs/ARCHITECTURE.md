@@ -179,18 +179,24 @@ environment rule only becomes unremovable when the publish credential is an
 environment secret rather than the default token. The
 updater downloads the **installer** -
 `pick_setup_asset` refuses to fall back to the portable exe - into the OS
-temp dir (`flux-update/`), streamed in chunks to a `.part` file that is
-renamed only when complete. Everything the payload supplies is validated before
-the bytes are read: the installer URL and the checksum URL must be `https` on a
-GitHub-controlled host (`is_trusted_download_url`, re-checked after redirects),
-the asset name is reduced to a single safe filename component
-(`safe_download_name`) so it cannot write outside `flux-update/`, and the
+temp dir, one private `mkdtemp` directory per download (prefix `flux-update-`,
+never a fixed path), streamed in chunks to a `.part` file created with
+`O_CREAT|O_EXCL` and renamed to the installer's name only when complete and
+only at a name nothing exists at (issue #73). Everything the payload supplies is
+validated before the bytes are read: the installer URL and the checksum URL must
+be `https` on a GitHub-controlled host (`is_trusted_download_url`, re-checked
+after redirects), the asset name is reduced to a single safe filename component
+(`safe_download_name`) so it cannot leave the staging directory, and the
 installer is only handed over once its SHA-256 matches the digest published as
-the `<installer>.sha256` release asset (`CHECKSUM_MISMATCH` discards the file;
-`NO_CHECKSUM` refuses a release that publishes no digest, so an installer that
-cannot be verified is never downloaded). Python pushes `flux-update-progress`
-CustomEvents (`{ phase: 'downloading' | 'downloaded' | 'error', progress,
-received?, total?, message? }`) exactly like `flux-progress`.
+the `<installer>.sha256` release asset (`CHECKSUM_MISMATCH` discards the file
+and its staging directory; `NO_CHECKSUM` refuses a release that publishes no
+digest, so an installer that cannot be verified is never downloaded). The
+verified digest is kept on the `Updater` and stored with the path: `installUpdate`
+re-computes `sha256_file` on the staged setup at the moment of launch and
+refuses with `CHECKSUM_MISMATCH` (or `NOT_VERIFIED` when no digest is on record)
+if the file changed while it sat in the temp dir. Python pushes
+`flux-update-progress` CustomEvents (`{ phase: 'downloading' | 'downloaded' |
+'error', progress, received?, total?, message? }`) exactly like `flux-progress`.
 
 Applying an update is an explicit **Restart & update** action:
 `installUpdate` launches the downloaded setup with `/SILENT` (per-user

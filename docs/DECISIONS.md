@@ -822,6 +822,37 @@ now the survey half only. Everything else in this entry stands._
   workflow's own `run:` script against a real temporary repository that accepts
   a tag on `main` and rejects a side-branch tag.
 
+## 2026-12-28 — The update installer is staged privately and re-verified at launch
+
+- **Decision:** each update download gets its own `tempfile.mkdtemp()`
+  directory (prefix `flux-update-`) instead of a fixed `flux-update/` path under
+  the shared temp dir; the `.part` file and the final installer name are both
+  created with `O_CREAT|O_EXCL`; the directory is discarded with the file on any
+  refusal; and `installUpdate` re-computes `sha256_file` on the staged setup
+  immediately before launching it, against the published digest the download
+  was verified against (kept on `Updater.last_verified_sha256` and stored beside
+  the path).
+- **Alternatives:** a fixed directory under `%LOCALAPPDATA%` with an owner-only
+  ACL; keeping the single digest check and accepting the window; verifying the
+  installer's Authenticode signature (not available while the setup is
+  unsigned).
+- **Why:** the staging directory was a predictable name in a directory the app
+  does not own exclusively, created with `exist_ok=True` and no ACL, and the
+  `.part` was opened with a plain `"wb"` that follows a pre-placed symlink or
+  NTFS junction — a lower-integrity process of the same user (or a shared TEMP)
+  could pre-create the directory as a junction and turn the download into an
+  arbitrary-directory write. And the digest was checked once, then the file sat
+  in temp until the user pressed install; swapping it in between installed
+  attacker-chosen code (audit finding F-9be84c798d, issue #73).
+- **Consequence:** `mkdtemp` creates an unpredictable name atomically and never
+  reuses an existing path, and `O_EXCL` refuses a planted link or file at either
+  name; a refusal removes both the file and the staging directory. A file
+  changed after the download is refused at launch with `CHECKSUM_MISMATCH`, and
+  a setup with no verified digest on record with `NOT_VERIFIED`.
+  `tests/test_updater.py` pins the private directory, the planted-path refusals
+  and the remembered digest; `tests/test_install.py` pins the launch-time
+  re-check.
+
 
 
 

@@ -526,4 +526,10 @@ through as literals. Tested in Git Bash - curl receives exactly two arguments.
 
 - Tests 419 → 422 (`test_packaging.py`: the guard's exact polarity, no `continue-on-error`, the job's `needs: test`, the full-history checkout and the `release` environment name; and a real-git round that runs the workflow's own `run:` script and accepts a tag on main while rejecting a side-branch tag), all green; six mutations falsified one at a time.
 
+## 2026-12-28 (The update installer is staged privately — issue #73)
+
+- **The download no longer lands at a predictable path, and the digest is checked again at launch.** `download()` used a fixed `flux-update/` folder created with `exist_ok=True` and a plain `"wb"` open, so a lower-integrity process of the same user could pre-create it (or a junction) and redirect the write; and the checksum was compared once, leaving the file swappable in temp until the user pressed install (audit finding F-9be84c798d). Each download now gets its own `mkdtemp` directory, the `.part` and the final name are both created with `O_CREAT|O_EXCL`, a refusal takes the staging directory with it, and `installUpdate` re-computes `sha256_file` against the published digest the download was verified against (`CHECKSUM_MISMATCH` on a mismatch, `NOT_VERIFIED` with no digest on record).
+
+- Tests 422 → 430 (updater: private staging dir, planted old path ignored, planted `.part` and final name refused, digest remembered and cleared on refusal, unexpected failure still cleans up, a truncated read mapped to a network error; install: a swapped installer and an unverified download refused at launch), all green; the new guards falsified one at a time.
+
 

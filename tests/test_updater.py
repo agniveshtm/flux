@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
 from pathlib import Path
 
 import pytest
@@ -303,18 +304,27 @@ class TestDownloadGuards:
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         body = b"installer-bytes"
+        digest = hashlib.sha256(body).hexdigest()
         checksum_url = f"{self._ASSET_URL}{CHECKSUM_SUFFIX}"
         _stub_network(
             monkeypatch,
             tmp_path,
             {
-                checksum_url: f"{hashlib.sha256(body).hexdigest()}  flux-setup-0.2.0.exe\n".encode(),
+                checksum_url: f"{digest}  flux-setup-0.2.0.exe\n".encode(),
                 self._ASSET_URL: body,
             },
         )
-        path = Updater("0.1.0").download(self._info(self._ASSET_URL, checksum_url))
-        assert path == tmp_path / DOWNLOAD_DIR_NAME / "flux-setup-0.2.0.exe"
+        updater_service = Updater("0.1.0")
+        path = updater_service.download(self._info(self._ASSET_URL, checksum_url))
+        # The file lands in its own private staging directory, not a fixed path.
+        assert path.name == "flux-setup-0.2.0.exe"
+        assert path.parent != tmp_path / DOWNLOAD_DIR_NAME
+        assert path.parent.parent == tmp_path
+        assert path.parent.name.startswith(DOWNLOAD_DIR_NAME)
         assert path.read_bytes() == body
+        assert not (path.parent / "flux-setup-0.2.0.exe.part").exists()
+        # The published digest is kept for installUpdate's launch-time re-check.
+        assert updater_service.last_verified_sha256 == digest
 
     def test_download_discards_a_payload_that_fails_the_digest(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -331,11 +341,14 @@ class TestDownloadGuards:
                 self._ASSET_URL: b"substituted payload",
             },
         )
+        updater_service = Updater("0.1.0")
         with pytest.raises(UpdateError) as excinfo:
-            Updater("0.1.0").download(self._info(self._ASSET_URL, checksum_url))
+            updater_service.download(self._info(self._ASSET_URL, checksum_url))
         assert excinfo.value.code == "CHECKSUM_MISMATCH"
-        # Nothing is left behind for the installer to run.
-        assert list((tmp_path / DOWNLOAD_DIR_NAME).iterdir()) == []
+        # Nothing is left behind for the installer to run - the staging
+        # directory goes with the file (issue #73).
+        assert list(tmp_path.iterdir()) == []
+        assert updater_service.last_verified_sha256 == ""
 
     def test_unreadable_checksum_file_stops_the_download(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -345,4 +358,153 @@ class TestDownloadGuards:
         with pytest.raises(UpdateError) as excinfo:
             Updater("0.1.0").download(self._info(self._ASSET_URL, checksum_url))
         assert excinfo.value.code == "BAD_RESPONSE"
-        assert list((tmp_path / DOWNLOAD_DIR_NAME).iterdir()) == []
+        # The checksum is fetched before any staging directory is created.
+        assert list(tmp_path.iterdir()) == []
+
+    def test_a_planted_directory_at_the_old_fixed_path_is_ignored(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """The pre-create-the-junction attack needed a predictable directory."""
+        planted = tmp_path / DOWNLOAD_DIR_NAME
+        planted.mkdir()
+        sentinel = planted / "sentinel.txt"
+        sentinel.write_text("planted", encoding="utf-8")
+
+        body = b"installer-bytes"
+        checksum_url = f"{self._ASSET_URL}{CHECKSUM_SUFFIX}"
+        _stub_network(
+            monkeypatch,
+            tmp_path,
+            {
+                checksum_url: (
+                    f"{hashlib.sha256(body).hexdigest()}  flux-setup-0.2.0.exe\n"
+                ).encode(),
+                self._ASSET_URL: body,
+            },
+        )
+        path = Updater("0.1.0").download(self._info(self._ASSET_URL, checksum_url))
+
+        assert path.parent != planted, "the download wrote into the planted directory"
+        assert sentinel.read_text(encoding="utf-8") == "planted"
+        assert path.read_bytes() == body
+
+    def test_a_planted_partial_file_is_refused(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """The .part is opened O_CREAT|O_EXCL: a link sitting at the name fails."""
+        staging = tmp_path / "staging"
+        staging.mkdir()
+        # The name the download will try to create, already occupied.
+        (staging / "flux-setup-0.2.0.exe.part").write_bytes(b"planted")
+        monkeypatch.setattr(updater.tempfile, "mkdtemp", lambda **kwargs: str(staging))
+
+        body = b"installer-bytes"
+        checksum_url = f"{self._ASSET_URL}{CHECKSUM_SUFFIX}"
+        _stub_network(
+            monkeypatch,
+            tmp_path,
+            {
+                checksum_url: (
+                    f"{hashlib.sha256(body).hexdigest()}  flux-setup-0.2.0.exe\n"
+                ).encode(),
+                self._ASSET_URL: body,
+            },
+        )
+        with pytest.raises(UpdateError) as excinfo:
+            Updater("0.1.0").download(self._info(self._ASSET_URL, checksum_url))
+        assert excinfo.value.code == "WRITE_ERROR"
+
+    def test_a_planted_final_name_is_refused(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """The verified file is published with O_CREAT|O_EXCL as well."""
+        staging = tmp_path / "staging"
+        staging.mkdir()
+        (staging / "flux-setup-0.2.0.exe").write_bytes(b"planted")
+        monkeypatch.setattr(updater.tempfile, "mkdtemp", lambda **kwargs: str(staging))
+
+        body = b"installer-bytes"
+        checksum_url = f"{self._ASSET_URL}{CHECKSUM_SUFFIX}"
+        _stub_network(
+            monkeypatch,
+            tmp_path,
+            {
+                checksum_url: (
+                    f"{hashlib.sha256(body).hexdigest()}  flux-setup-0.2.0.exe\n"
+                ).encode(),
+                self._ASSET_URL: body,
+            },
+        )
+        with pytest.raises(UpdateError) as excinfo:
+            Updater("0.1.0").download(self._info(self._ASSET_URL, checksum_url))
+        assert excinfo.value.code == "WRITE_ERROR"
+
+    def test_a_refused_attempt_clears_the_previous_verified_digest(self) -> None:
+        """A refusal must not leave an earlier download's digest looking current."""
+        service = Updater("0.1.0")
+        service.last_verified_sha256 = "f" * 64
+        with pytest.raises(UpdateError) as excinfo:
+            # Refused by the up-front checks: no network, no disk.
+            service.download(self._info(self._ASSET_URL))
+        assert excinfo.value.code == "NO_CHECKSUM"
+        assert service.last_verified_sha256 == ""
+
+    def test_an_unexpected_failure_still_removes_the_staging_directory(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        body = b"installer-bytes"
+        checksum_url = f"{self._ASSET_URL}{CHECKSUM_SUFFIX}"
+        _stub_network(
+            monkeypatch,
+            tmp_path,
+            {
+                checksum_url: (
+                    f"{hashlib.sha256(body).hexdigest()}  flux-setup-0.2.0.exe\n"
+                ).encode(),
+                self._ASSET_URL: body,
+            },
+        )
+
+        def boom(path: Path) -> str:
+            raise RuntimeError("unexpected hiccup")
+
+        monkeypatch.setattr(updater, "sha256_file", boom)
+        with pytest.raises(RuntimeError):
+            Updater("0.1.0").download(self._info(self._ASSET_URL, checksum_url))
+        assert list(tmp_path.iterdir()) == []
+
+    def test_a_truncated_read_is_a_network_error_and_cleans_up(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """A body read that raises IncompleteRead is not an OSError."""
+        body = b"installer-bytes"
+        checksum_url = f"{self._ASSET_URL}{CHECKSUM_SUFFIX}"
+        _stub_network(
+            monkeypatch,
+            tmp_path,
+            {
+                checksum_url: (
+                    f"{hashlib.sha256(body).hexdigest()}  flux-setup-0.2.0.exe\n"
+                ).encode(),
+                self._ASSET_URL: body,
+            },
+        )
+        original = updater.urllib.request.urlopen
+
+        def broken_urlopen(request: object, timeout: float | None = None) -> _FakeResponse:
+            url = str(getattr(request, "full_url", request))
+            if url != self._ASSET_URL:
+                return original(request, timeout)
+            response = _FakeResponse(body, url)
+
+            def broken_read(size: int = -1) -> bytes:
+                raise http.client.IncompleteRead(b"half")
+
+            response.read = broken_read  # type: ignore[method-assign]
+            return response
+
+        monkeypatch.setattr(updater.urllib.request, "urlopen", broken_urlopen)
+        with pytest.raises(UpdateError) as excinfo:
+            Updater("0.1.0").download(self._info(self._ASSET_URL, checksum_url))
+        assert excinfo.value.code == "NETWORK_ERROR"
+        assert list(tmp_path.iterdir()) == []

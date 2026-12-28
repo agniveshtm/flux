@@ -49,6 +49,7 @@ from flux.services.documents import (
     MARKDOWN_INPUT_FORMATS,
     PDF_INPUT_FORMATS,
 )
+from flux.services.updater import sha256_file
 
 
 @dataclass
@@ -158,12 +159,15 @@ class FluxAPI:
 
         # In-app update state (see the checkForUpdate/downloadUpdate/
         # installUpdate methods below). _download_lock is held for the whole
-        # download so a double-clicked "Download update" starts one stream,
-        # and _downloaded_setup remembers the installer path to hand to
-        # installUpdate.
+        # download so a double-clicked "Download update" starts one stream, and
+        # _downloaded_update holds the installer path together with the
+        # published digest it was verified against, which installUpdate checks
+        # again at launch (issue #73). One attribute rather than two: a reader
+        # takes the pair atomically instead of possibly pairing a new path with
+        # the previous download's digest.
         self._updater = Updater(current_version=__version__)
         self._update_info: UpdateInfo | None = None
-        self._downloaded_setup: Path | None = None
+        self._downloaded_update: tuple[Path, str] | None = None
         self._download_lock = threading.Lock()
         self._update_last_emit = 0.0
 
@@ -1002,7 +1006,11 @@ class FluxAPI:
                 }
             )
         else:
-            self._downloaded_setup = path
+            # The path and the digest the download was verified against - the
+            # published one from the release metadata, not a re-hash of the
+            # staged bytes - are stored as one pair, so installUpdate can never
+            # read a new path beside the previous download's digest.
+            self._downloaded_update = (path, self._updater.last_verified_sha256)
             self._emit_update_progress({"phase": "downloaded", "progress": 100})
         finally:
             self._download_lock.release()
@@ -1057,9 +1065,10 @@ class FluxAPI:
         (the .iss [Run] section owns relaunching). /NORESTART avoids a silent
         install raising a "Reboot now?" message box.
         """
-        setup_path = self._downloaded_setup
-        if setup_path is None or not Path(setup_path).is_file():
+        downloaded = self._downloaded_update
+        if downloaded is None or not Path(downloaded[0]).is_file():
             return self._error("NOT_DOWNLOADED", "Download the update before installing it.")
+        setup_path, expected = downloaded
 
         # Every release artifact is a Windows installer (installer/flux.iss), so
         # on any other platform there is nothing this action could run: refuse
@@ -1068,6 +1077,27 @@ class FluxAPI:
             return self._error(
                 "UNSUPPORTED_PLATFORM",
                 "Installing an update from the app is only supported on Windows.",
+            )
+
+        # The download was verified when it landed, but the file then sat in the
+        # temp directory until the user pressed install - anything with write
+        # access there could have swapped it in between. Check it again at the
+        # moment of launch, against the published digest the download was
+        # verified against (issue #73).
+        if not expected:
+            return self._error(
+                "NOT_VERIFIED",
+                "The downloaded update has no verified checksum - download it again.",
+            )
+        try:
+            actual = sha256_file(Path(setup_path))
+        except OSError as exc:
+            return self._error("INSTALL_ERROR", str(exc))
+        if actual != expected:
+            return self._error(
+                "CHECKSUM_MISMATCH",
+                "The downloaded update no longer matches its published checksum - "
+                "download it again.",
             )
 
         # Windows-only from here on, so the unattended flags are unconditional.
