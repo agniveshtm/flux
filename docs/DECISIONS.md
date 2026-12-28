@@ -802,17 +802,25 @@ now the survey half only. Everything else in this entry stands._
   tag-against-`pyproject.toml` equality — a naming check, not an authorisation.
   A collaborator who could create a tag could publish unreviewed code, and the
   in-app updater of every installed copy then offers and installs it (audit
-  finding F-0301db3c07, issue #71). The ancestry guard closes the ordinary
-  case; the named environment is the half GitHub enforces, since a tagged
-  commit can edit the workflow it runs and drop any check the workflow itself
-  contains.
-- **Consequence:** a tag on a side-branch commit fails the release in its first
-  job, before anything is built. The reviewer gate only bites once a protection
-  rule requiring reviewers is set on the `release` environment in repository
-  settings — a documented step, not something the repository can enforce.
-  `tests/test_packaging.py` pins the guard, the full-history checkout and the
-  environment name, and runs the two git commands against a real temporary
-  repository that accepts a tag on `main` and rejects a side-branch tag.
+  finding F-0301db3c07, issue #71). The guard and the named environment stop
+  the ordinary case — a tag pushed at an unreviewed commit through the release
+  workflow as it stands. Neither holds against a tag author who also rewrites
+  `release.yml`: GitHub runs the workflow from the tagged commit, so that
+  commit can delete the step and the `environment:` line alike. The control
+  outside the workflow is a repository ruleset restricting who may create
+  `v*` tags; the environment rule only becomes unremovable when the publish
+  credential is an environment secret instead of the default token.
+- **Consequence:** a side-branch tag fails the release in its first job, before
+  anything is built, unless the tagged commit rewrote the workflow. The reviewer
+  gate only bites once a protection rule requiring reviewers is set on the
+  `release` environment in repository settings — a documented step, not
+  something the repository can enforce, and one a tag author can sidestep by
+  dropping the environment name until the credential lives in that environment.
+  `tests/test_packaging.py` pins the guard's exact polarity, the absence of
+  `continue-on-error`, the publishing job's `needs: test`, the full-history
+  checkout and the exact `release` environment name, and executes the
+  workflow's own `run:` script against a real temporary repository that accepts
+  a tag on `main` and rejects a side-branch tag.
 
 
 
