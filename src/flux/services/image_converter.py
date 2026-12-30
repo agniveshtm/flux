@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import subprocess
 import tempfile
 from pathlib import Path
@@ -83,6 +84,28 @@ _GIF_TRANSPARENCY_THRESHOLD = 128
 _PDF_RENDER_SCALE = 2
 _PDF_RENDER_MAX_EDGE = 4000
 
+# Ceilings on how much one PDF may ask this converter to render.
+#
+# The render scale above bounds a single page, not how many pages there are.
+# The count comes straight from the file (len(document)) and every page is its
+# own bitmap written to its own output file, so a sub-megabyte PDF of a few
+# thousand empty pages makes Flux render and write for hours, with nothing
+# stopping it but the user's Cancel. Both the count and the accumulated page
+# pixels are bounded, for the same reason _ANIMATED_GIF_MAX_FRAMES/_PIXELS are:
+# the count is what a tiny file inflates cheaply, the pixel total is what a
+# few poster-sized pages inflate (each is clamped to _PDF_RENDER_MAX_EDGE, but
+# clamped is still 16 Mpx).
+#
+# Over either ceiling this raises rather than truncating the document: a PDF
+# quietly missing its last 50 pages is a worse answer than a failed file. The
+# pages already written are discarded by convert()'s error path, so a rejected
+# document leaves nothing behind.
+_PDF_MAX_PAGES = 200
+# 200 A4 pages rendered at _PDF_RENDER_SCALE come to ~400 Mpx, so this admits a
+# full ordinary document and still caps the output at ~600 Mpx rather than the
+# ~3.2 Gpx 200 maximum-size pages would otherwise be.
+_PDF_MAX_TOTAL_PIXELS = 600_000_000
+
 
 def _pdf_render_scale(page_size: tuple[float, float]) -> float:
     """The render scale for a page, capped so the bitmap cannot explode.
@@ -108,6 +131,19 @@ def _discard(paths: list[Path]) -> None:
             path.unlink(missing_ok=True)
         except OSError:
             pass
+
+
+# Ceiling on the pixels one still may claim before it is decoded.
+#
+# Image.open() reads a header and nothing else; load() is where the width and
+# height the file declares become an allocation. A few-kilobyte PNG can declare
+# 60000x60000, and Pillow's Image.MAX_IMAGE_PIXELS (89 Mpx, a warning until
+# 179 Mpx) is only a decompression-bomb alarm - high enough that a merely
+# enormous image passes it and decodes anyway. So the size is checked from the
+# header, before load(), against the same ~6000x6000 ceiling the preview bridge
+# applies (window.py's _PREVIEW_MAX_PIXELS): well past any camera photo, and it
+# bounds one still's decode at a few hundred MB instead of an unbounded one.
+_IMAGE_MAX_PIXELS = 40_000_000
 
 # Frames per second for a video -> GIF encode when the caller does not say.
 # The report's palette chain uses fps=15: smooth enough to read as motion,
@@ -306,6 +342,7 @@ class PillowImageConverter(BaseConverter):
 
                         try:
                             with Image.open(decode_path) as image:
+                                self._reject_oversized_still(image)
                                 image.load()
                                 if target == "gif" and self._is_animated(image):
                                     self._save_animated_gif(image, output_path, conversion_options)
@@ -409,6 +446,23 @@ class PillowImageConverter(BaseConverter):
 
         return frame_path
 
+    @staticmethod
+    def _reject_oversized_still(image: Image.Image) -> None:
+        """Refuse a still whose header claims more pixels than we will decode.
+
+        Called on an opened-but-unloaded image: Image.open() has parsed only
+        the header, so the size here is what the file claims and the load()
+        that follows is what allocates it. Checking first means the pixels that
+        trip the ceiling are never allocated (see _IMAGE_MAX_PIXELS).
+        """
+        width, height = image.size
+        pixels = width * height
+        if pixels > _IMAGE_MAX_PIXELS:
+            raise RuntimeError(
+                f"this image is {width}x{height} ({pixels} pixels); a "
+                f"conversion decodes at most {_IMAGE_MAX_PIXELS} pixels"
+            )
+
     def _convert_pdf_pages(
         self,
         source: Path,
@@ -433,6 +487,13 @@ class PillowImageConverter(BaseConverter):
         A one-page PDF keeps the plain ``name.png`` every other input gets; a
         multi-page one numbers its files ``name-page-N.png``, which is what
         makes the set deterministic and its order readable.
+
+        Both the page count and the accumulated page pixels are bounded (see
+        _PDF_MAX_PAGES / _PDF_MAX_TOTAL_PIXELS): the document decides both
+        numbers, so an input claiming thousands of pages is an allocation and a
+        pile of output files the file itself chose. Over either ceiling this
+        raises, as _save_animated_gif does for frames - the caller's error path
+        discards the pages already written.
         """
         import pypdfium2 as pdfium
 
@@ -441,12 +502,33 @@ class PillowImageConverter(BaseConverter):
             page_count = len(document)
             if page_count == 0:
                 raise RuntimeError("this PDF has no pages")
+            if page_count > _PDF_MAX_PAGES:
+                raise RuntimeError(
+                    f"this PDF has {page_count} pages; a conversion renders at "
+                    f"most {_PDF_MAX_PAGES}"
+                )
+            rendered_pixels = 0
             for number in range(1, page_count + 1):
                 if cancel_event.is_set():
                     return True
                 page = document[number - 1]
                 try:
-                    bitmap = page.render(scale=_pdf_render_scale(page.get_size()))
+                    width, height = page.get_size()
+                    scale = _pdf_render_scale((width, height))
+                    # Counted before the page is rendered, so a document that
+                    # would trip the budget fails on its over-budget page
+                    # rather than after allocating it. The count is the
+                    # bitmap's own dimensions - the page scaled exactly as the
+                    # render below is about to scale it.
+                    rendered_pixels += math.ceil(width * scale) * math.ceil(
+                        height * scale
+                    )
+                    if rendered_pixels > _PDF_MAX_TOTAL_PIXELS:
+                        raise RuntimeError(
+                            "this PDF's pages add up to more pixels than a "
+                            f"conversion renders ({_PDF_MAX_TOTAL_PIXELS})"
+                        )
+                    bitmap = page.render(scale=scale)
                     try:
                         # A page has no EXIF; transposing keeps the one still
                         # pipeline for both branches of the converter.
