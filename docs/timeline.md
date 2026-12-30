@@ -542,4 +542,10 @@ through as literals. Tested in Git Bash - curl receives exactly two arguments.
 
 - Tests 430 → 482 across the six issues (image caps, DOCX/PDF bounds, workflow locks and credential pins, drop provenance, bridge allowlist incl. a real `js_bridge_call` resolution, UNC/device refusal with probe-forbidding assertions), all green; each new guard falsified one at a time.
 
+## 2026-12-30 (v0.7.2 shipped: the audit tail)
+
+- **v0.7.2 is the release for the remaining audit findings (#69, #70, #72, #74, #75, #76), merged in #83 on top of v0.7.1.** The feature set is unchanged: the converters bound what a file asks them to allocate (PDF page and still-image pixel ceilings, 256 MB document reads and DOCX declared-expansion sums, PDF list-depth clamp), the release build honours its lockfile with `uv sync --locked`, an exact `uv_build==0.14.0` pin and `persist-credentials: false`, the bridge registers only its 13 public methods through `window.expose()`, drops are admitted only for paths the platform queued, and UNC/device paths are refused lexically before any filesystem probe. The bump moved the single pin (`pyproject.toml` + `uv.lock`) to 0.7.2 and the README examples (`flux --version`, the `ISCC /DMyAppVersion` line, the tag-and-push snippet) to match; the site needs no edit because `docs/index.html` is a template whose badge and footer take the version from the published release, and the PRD's "Phase 3 shipped in v0.7.0" and "Phase 2 shipped in v0.6.0" stay historical facts.
+
+- Tests 482 passed (2:07 on the Windows suite), all green after the bump; the README's sample pytest output was refreshed to the real run, and the tag is `v0.7.2`.
+
 

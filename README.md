@@ -184,7 +184,7 @@ Launch the app (no flags) to get the window — a 900×600 resizable frame, mini
 Example:
 
 ```bash
-flux --version     # flux 0.7.1
+flux --version     # flux 0.7.2
 ```
 
 ## Testing
@@ -224,15 +224,17 @@ CI jobs because they need a browser, which the CI runner does not install.
 
 ```
 ============================= test session starts =============================
-platform win32 -- Python 3.12.13, pytest-9.1.1, pluggy-1.6.0
+platform win32 -- Python 3.12.13, pytest-9.2.0, pluggy-1.6.0
 rootdir: D:\Projects\flux
 configfile: pyproject.toml
-collected 337 items
+collected 482 items
 
-tests/test_updater.py ...................................                [ 76%]
-tests/test_version.py .....                                              [ 83%]
+tests\test_audio_converter.py .................                          [  3%]
+tests\test_documents_converter.py ...................................... [ 11%]
 ...
-============================= 337 passed in 62.05s =============================
+tests\test_window_jobs.py .                                              [100%]
+
+======================= 482 passed in 127.88s (0:02:07) =======================
 ```
 
 `node scripts/check-frontend.js` (abridged):
@@ -302,7 +304,7 @@ Build the artifacts locally:
 ```bash
 uv run pyinstaller flux.spec                    # → dist/flux/ (onedir + _internal)
 cp vendor/ffmpeg.exe dist/ffmpeg.exe              # sidecar for the installer
-ISCC /DMyAppVersion=0.7.1 installer\flux.iss    # → dist/flux-setup-0.7.1.exe
+ISCC /DMyAppVersion=0.7.2 installer\flux.iss    # → dist/flux-setup-0.7.2.exe
 ```
 
 The `.iss` packages both binaries into `{app}`. `release.yml` performs the same staging and fails the build if the compiled setup reaches the 100 MB cap.
@@ -315,8 +317,8 @@ Cut a release:
 # 1. bump the single pin (rewrites pyproject.toml and uv.lock together)
 uv version --bump minor
 # 2. tag it and push
-git tag v0.7.1
-git push origin v0.7.1
+git tag v0.7.2
+git push origin v0.7.2
 ```
 
 `release.yml` then verifies that the tag, `pyproject.toml` and `flux.__version__` all agree, checks that the tagged commit is an ancestor of `main`, runs the test suite, builds the onedir bundle (`dist\flux\`, smoke-tested via `--version`), stages the vendored ffmpeg sidecar into `dist\`, zips the portable folder, compiles the installer with that version, enforces the 100 MB size cap, publishes the installer's SHA-256 beside it (the digest the updater verifies before installing), and uploads those files — plus the optional sidecar and its licence — to the release with auto-generated notes. The tag version is what the updater compares against, so the three-way check is what keeps updates working for everyone already installed.
