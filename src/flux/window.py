@@ -322,6 +322,51 @@ class FluxAPI:
         registry.register(ToMarkdownConverter())
         return registry
 
+    # The bridge surface the page is allowed to call (issue #75).
+    #
+    # pywebview's bridge resolves a function name the page sends with
+    # `window._functions.get(name) or get_nested_attribute(window._js_api, name)`
+    # (webview/util.py js_bridge_call) - a plain getattr chain over whatever was
+    # passed as js_api, and unlike the list injected into the page
+    # (get_functions) it does NOT skip underscore-prefixed names. Handing the
+    # whole FluxAPI to create_window(js_api=...) therefore made every attribute
+    # callable from script: _video_preview ran ffmpeg on a page-chosen path,
+    # _write_settings replaced settings.json with page data and
+    # _destroy_window_for_update (or `_window.destroy` through dotted traversal)
+    # killed the process.
+    #
+    # So no js_api object is handed over at all and these methods are registered
+    # one at a time with window.expose(), which pywebview consults first: a name
+    # on this list is reachable and everything else resolves to nothing. The
+    # list is explicit rather than "every public method" so a new method has to
+    # be added here on purpose, and it is exactly what the page calls
+    # (frontend/composables/useFlux.js callApi) - tests/test_main.py pins both
+    # halves, including that the page never names a method missing from here.
+    BRIDGE_METHODS: tuple[str, ...] = (
+        "convert",
+        "getProgress",
+        "cancel",
+        "getSupportedFormats",
+        "pickFiles",
+        "pickOutputDir",
+        "openOutputDir",
+        "getFilePreview",
+        "getSettings",
+        "setOutputDir",
+        "checkForUpdate",
+        "downloadUpdate",
+        "installUpdate",
+    )
+
+    def exposed_bridge_methods(self) -> tuple[Any, ...]:
+        """The bound methods to hand to ``window.expose()``, in allowlist order.
+
+        Bound rather than resolved by name later, so the exposed set is fixed at
+        launch time and a typo in BRIDGE_METHODS fails here rather than turning
+        into a bridge call that only fails in the page.
+        """
+        return tuple(getattr(self, name) for name in self.BRIDGE_METHODS)
+
     def attach_window(self, window: Any) -> None:
         self._window = window
         # Registration must not run on the caller's thread: attach_window is
@@ -885,7 +930,28 @@ class FluxAPI:
         (a representative moment rather than a title card or a black first
         frame), falling back to 00:00 for clips shorter than that. Seeking
         before -i keeps it a fast seek rather than a decode from the start.
+
+        The selection gate and the video-suffix allowlist are checked again
+        here, not only on getFilePreview: pywebview resolves an unknown bridge
+        function with a getattr chain over the js_api object
+        (webview/util.py js_bridge_call), so this method used to be reachable
+        from page script as `_video_preview` - and a check that only the public
+        wrapper runs is no check at all (issue #75). The same two checks as the
+        wrapper's, so an admitted row passes them twice harmlessly while any
+        caller that skips the wrapper is refused before ffmpeg is even located.
         """
+        if not _was_selected(self, str(file_path)):
+            return self._error(
+                "VALIDATION_ERROR",
+                "Only files selected in this session can be previewed.",
+                {"path": str(file_path)},
+            )
+        if not self._is_video_preview(file_path.suffix):
+            return self._error(
+                "VALIDATION_ERROR",
+                "Only image and video files can be previewed.",
+                {"path": str(file_path)},
+            )
 
         ffmpeg = locate_ffmpeg()
         if ffmpeg is None:

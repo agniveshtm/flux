@@ -430,6 +430,66 @@ def test_unknown_suffix_is_not_previewable(tmp_path: Path, api: FluxAPI) -> None
     assert result.get("code") == "VALIDATION_ERROR"
 
 
+def test_video_preview_refuses_an_unselected_path_on_its_own(
+    tmp_path: Path, api: FluxAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The selection gate has to live in _video_preview, not only on its caller.
+
+    pywebview resolves an unknown bridge function with a getattr chain over the
+    js_api object (webview/util.py js_bridge_call), so this method used to be
+    callable straight off the bridge as `_video_preview` - with the selection
+    check left behind on getFilePreview, and a page-chosen path went to ffmpeg
+    (issue #75). Called directly with a path the user never chose it must
+    refuse, and must do so without locating or spawning ffmpeg at all.
+    """
+    source = tmp_path / "never-chosen.mp4"
+    source.write_bytes(b"not a real video")
+
+    def forbidden_spawn(
+        *args: object, **kwargs: object
+    ) -> subprocess.CompletedProcess[bytes]:
+        raise AssertionError("ffmpeg was spawned for a path the user never chose")
+
+    located: list[int] = []
+    monkeypatch.setattr(
+        window_module, "locate_ffmpeg", lambda: located.append(1) or Path("ffmpeg")
+    )
+    monkeypatch.setattr(window_module.subprocess, "run", forbidden_spawn)
+
+    result = api._video_preview(source, FluxAPI._PREVIEW_THUMB_MAX_EDGE)
+
+    assert result.get("code") == "VALIDATION_ERROR", result
+    assert "dataUrl" not in result
+    assert located == [], "the selection gate must run before ffmpeg is even located"
+
+
+def test_video_preview_refuses_a_non_video_suffix_on_its_own(
+    tmp_path: Path, api: FluxAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The suffix allowlist is the second gate, and _video_preview owns it too.
+
+    A caller that reaches the private method with something the user did select
+    but that is not a video container (a Markdown file, a document) must be
+    refused rather than handing the path to ffmpeg.
+    """
+    source = tmp_path / "notes.txt"
+    source.write_text("not a media file")
+
+    def forbidden_spawn(
+        *args: object, **kwargs: object
+    ) -> subprocess.CompletedProcess[bytes]:
+        raise AssertionError("ffmpeg was spawned for a non-video suffix")
+
+    monkeypatch.setattr(window_module, "locate_ffmpeg", lambda: Path("ffmpeg"))
+    monkeypatch.setattr(window_module.subprocess, "run", forbidden_spawn)
+
+    _select(api, source)
+    result = api._video_preview(source, FluxAPI._PREVIEW_THUMB_MAX_EDGE)
+
+    assert result.get("code") == "VALIDATION_ERROR", result
+    assert "dataUrl" not in result
+
+
 def test_documents_and_audio_answer_with_an_icon_not_an_error(
     tmp_path: Path, api: FluxAPI
 ) -> None:

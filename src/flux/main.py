@@ -194,13 +194,24 @@ def create_window() -> webview.Window | None:
     window = webview.create_window(
         "Flux",
         url=frontend_path.as_uri(),
-        js_api=api,
+        # No js_api object: pywebview's bridge resolves an unknown function name
+        # with a plain getattr chain over whatever was passed here
+        # (webview/util.py js_bridge_call, get_nested_attribute) that does not
+        # skip underscore-prefixed names, so handing over the whole FluxAPI made
+        # _video_preview, _write_settings and _window.destroy callable from page
+        # script. With js_api=None the only reachable functions are the ones
+        # registered with window.expose() below (issue #75).
+        js_api=None,
         width=900,
         height=600,
         min_size=(640, 400),
         text_select=False,
     )
     if window is not None:
+        # Registered before webview.start(), so they are in the function list
+        # pywebview injects into the page; expose() also pushes them to an
+        # already-loaded page, which keeps this correct either way.
+        window.expose(*api.exposed_bridge_methods())
         api.attach_window(window)
     return window
 
