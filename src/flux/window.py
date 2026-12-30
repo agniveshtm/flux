@@ -111,6 +111,92 @@ def _selection_key(path: Any) -> str:
     return os.path.normcase(os.path.abspath(os.path.expanduser(str(path))))
 
 
+# --- page-supplied path checks ----------------------------------------------
+
+# Both separators are separators to Windows, so every spelling here has to be
+# tested for both ("//host/share" reaches the same redirector as the
+# backslashed form).
+_SEPARATORS = ("\\", "/")
+
+# Names Windows resolves to a device in *every* directory, so a path segment
+# holding one opens the device rather than a file (C:\out\NUL is the NUL
+# device, not a file called NUL). The trailing-extension spelling (NUL.txt)
+# names the device too, hence the stem comparison at the call site.
+_DEVICE_NAMES = frozenset(
+    {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}
+    | {f"COM{index}" for index in range(10)}
+    | {f"LPT{index}" for index in range(10)}
+)
+
+
+def _is_unc_or_device_path(value: str) -> bool:
+    """Whether `value` can name a remote share or a device instead of a local file.
+
+    The page supplies every path these checks run on, and is_dir()/is_file()
+    answer only existence - so probing the page's own string is a filesystem
+    oracle over every directory the account can read, and openOutputDir() hands
+    the same string to the OS to open in a file browser. Worse, on Windows a UNC
+    value (``\\\\host\\share\\x``) makes the probe open an SMB session to the named
+    server and answer its challenge, handing an attacker-run SMB server the
+    logged-in user's NetNTLMv2 response to relay or crack offline (issue #76).
+
+    Deliberately rejected:
+
+    * A leading pair of separators in any spelling - ``\\\\host\\share`` is the
+      UNC redirector, and ``\\\\?\\...`` / ``\\\\.\\...`` (the device namespaces)
+      are made of the same leading pair. ``//host/share`` and mixed forms are
+      the same call to Windows.
+    * ``C:foo`` and ``C:`` - drive-relative, so it resolves against a per-drive
+      working directory neither the user nor this app can name or show.
+    * A segment naming a Windows device (``NUL``, ``CON``, ``COM1``, ...), which
+      opens the device rather than a local file.
+
+    Deliberately allowed, because none of them can name a remote resource:
+
+    * POSIX absolute paths (``/tmp/x``): one leading slash is a root, not a UNC
+      reference. Tests run on Linux, where ``str(tmp_path)`` looks like this.
+    * Drive-absolute paths (``C:\\x``) and plain relative folder names, which is
+      what the native picker and the settings panel actually hand over.
+    * ``\\Windows`` (one leading backslash): root-relative on the *current*
+      drive, so local - and refusing it would buy nothing, since the same
+      directory is reachable as ``C:\\Windows``.
+
+    The check is lexical and platform-independent on purpose: it has to refuse
+    before any filesystem call, and identically on Linux - where
+    ``Path('\\\\\\\\host\\\\share').is_dir()`` would merely be a relative directory
+    that does not exist, so a platform-dependent guard would pass the Linux test
+    suite while still leaking on Windows. It stops at naming a remote or device
+    resource and does not attempt to canonicalise the Windows path grammar
+    (trailing dots and spaces on segments are left alone).
+    """
+    candidate = value.strip()
+    if not candidate:
+        return False
+
+    # The UNC/device prefix, whatever separators it is spelled with.
+    if candidate[0] in _SEPARATORS and candidate[1:2] in _SEPARATORS:
+        return True
+
+    # A drive letter followed by a colon and then no separator: drive-relative
+    # ("C:foo", or "C:" for the current directory of that drive). "C:\x" and
+    # "C:/x" are drive-absolute and fall through.
+    if (
+        len(candidate) >= 2
+        and candidate[0].isalpha()
+        and candidate[1] == ":"
+        and candidate[2:3] not in _SEPARATORS
+    ):
+        return True
+
+    for segment in candidate.replace("/", "\\").split("\\"):
+        # The stem, so both "NUL" and the "NUL.txt" spelling are caught; the
+        # strip covers the trailing-space spelling Windows also resolves.
+        if segment.split(".", 1)[0].strip().upper() in _DEVICE_NAMES:
+            return True
+
+    return False
+
+
 # Files the user picked or dropped this session, per FluxAPI instance: the
 # access set getFilePreview checks against.
 #
@@ -498,6 +584,15 @@ class FluxAPI:
                 "An output directory is required.",
             )
 
+        # Refused here, on the raw page-supplied string, before anything below
+        # can probe it: a UNC value makes the is_dir() check open an SMB session
+        # (see _is_unc_or_device_path).
+        if _is_unc_or_device_path(output_dir):
+            return self._error(
+                "VALIDATION_ERROR",
+                "Only local paths are accepted.",
+                {"outputDir": output_dir},
+            )
 
         input_paths = self._input_paths(files)
         if input_paths is None:
@@ -505,6 +600,17 @@ class FluxAPI:
                 "VALIDATION_ERROR",
                 "Each file must include a readable path.",
             )
+
+        # The inputs are page-supplied too, and the worker thread probes them
+        # (and hands them to a converter), so they get the same refusal up here
+        # where it is immediate rather than an asynchronous job error.
+        for input_path in input_paths:
+            if _is_unc_or_device_path(input_path):
+                return self._error(
+                    "VALIDATION_ERROR",
+                    "Only local paths are accepted.",
+                    {"path": input_path},
+                )
 
         output_directory = Path(output_dir).expanduser()
         if not output_directory.is_dir():
@@ -704,6 +810,12 @@ class FluxAPI:
             return self._error("VALIDATION_ERROR", "A folder path is required.")
 
         value = (path or "").strip()
+        # Before the is_dir() probe: a UNC value would make that check open an
+        # SMB session to the host it names (see _is_unc_or_device_path).
+        if value and _is_unc_or_device_path(value):
+            return self._error(
+                "VALIDATION_ERROR", "Only local paths are accepted.", {"path": value}
+            )
 
         if value and not Path(value).expanduser().is_dir():
             return self._error(
@@ -811,6 +923,13 @@ class FluxAPI:
 
         if not isinstance(path, str) or not path.strip():
             return self._error("VALIDATION_ERROR", "An output directory is required.")
+
+        # This method both probes the directory and opens it, so a remote value
+        # is refused before either (see _is_unc_or_device_path).
+        if _is_unc_or_device_path(path):
+            return self._error(
+                "VALIDATION_ERROR", "Only local paths are accepted.", {"path": path}
+            )
 
         output_directory = Path(path).expanduser()
         if not output_directory.is_dir():
@@ -940,6 +1059,16 @@ class FluxAPI:
         wrapper's, so an admitted row passes them twice harmlessly while any
         caller that skips the wrapper is refused before ffmpeg is even located.
         """
+        # Ahead of the selection gate: this method is reachable straight off the
+        # bridge (see the docstring above), so a remote value has to be refused
+        # by this method too - and before the ffmpeg spawn below can be reached
+        # with it.
+        if _is_unc_or_device_path(str(file_path)):
+            return self._error(
+                "VALIDATION_ERROR",
+                "Only local paths are accepted.",
+                {"path": str(file_path)},
+            )
         if not _was_selected(self, str(file_path)):
             return self._error(
                 "VALIDATION_ERROR",
@@ -1051,6 +1180,14 @@ class FluxAPI:
 
         if not isinstance(path, str) or not path.strip():
             return self._error("VALIDATION_ERROR", "A file path is required.")
+
+        # Before every other check and before any filesystem call: a UNC value
+        # makes the existence probe open an SMB session to the host it names
+        # (see _is_unc_or_device_path).
+        if _is_unc_or_device_path(path):
+            return self._error(
+                "VALIDATION_ERROR", "Only local paths are accepted.", {"path": path}
+            )
 
         # Only files the user picked or dropped this session. The suffix
         # allowlist below narrows which *types* may be read, but on its own it

@@ -853,6 +853,42 @@ now the survey half only. Everything else in this entry stands._
   and the remembered digest; `tests/test_install.py` pins the launch-time
   re-check.
 
+## 2026-12-28 — Audit tail: bounded parses, a public bridge allowlist, local paths only
+
+- **Decision:** close the remaining audit findings (#69, #70, #72, #74, #75,
+  #76). Image work is bounded like the rest of the converter: `_PDF_MAX_PAGES`
+  (200) / `_PDF_MAX_TOTAL_PIXELS` for page rasterisation, and `_IMAGE_MAX_PIXELS`
+  (40 Mpx) checked from the header before `image.load()`; documents are bounded
+  before parsing (`DOCUMENT_MAX_BYTES` = 256 MB on whole-file reads and on the
+  sum of a DOCX archive's declared `file_size`s; `_MAX_LIST_DEPTH` = 8 and a
+  half-body-size floor for the PDF indent unit). The release build runs
+  `uv sync --locked`, pins `uv_build==0.14.0`, and checks out with
+  `persist-credentials: false`. The bridge no longer hands `FluxAPI` to
+  pywebview as `js_api`: `create_window()` passes none and registers an explicit
+  `FluxAPI.BRIDGE_METHODS` allowlist through `window.expose()`, and
+  `_video_preview` re-checks the selection set and suffix itself. Drops are
+  admitted only for paths the platform queued (a recording list on pywebview's
+  drop queue), and page-supplied paths are rejected lexically when they name a
+  UNC share or device before any `is_dir`/`is_file` probe.
+- **Alternatives:** a `js_api` proxy object instead of `window.expose()`;
+  reading pywebview's queue inside the drop handler (impossible: `util.py`
+  consumes the matched entry before the handlers run); rejecting only
+  backslash UNC prefixes; trusting the existing Pillow `MAX_IMAGE_PIXELS`.
+- **Why:** each finding was a size, a credential or an access boundary the
+  file or page chose. Pillow's own cap warns until ~179 Mpx and then still
+  decodes, a few-KB DOCX can declare gigabytes, `uv sync` without `--locked`
+  re-resolves in the runner, and pywebview's `getattr` fallback made every
+  underscore-prefixed method — including `_video_preview` and
+  `_write_settings` — callable from page script.
+- **Consequence:** over any ceiling the file fails with a clear conversion
+  error and its partial outputs are discarded; a forged drop event is neither
+  admitted into the session selection nor announced; a UNC/device path is
+  refused before touching the filesystem. `tests/test_image_converter.py`,
+  `tests/test_documents_converter.py`, `tests/test_pdf_to_markdown.py`,
+  `tests/test_packaging.py`, `tests/test_main.py` and `tests/test_preview.py`
+  pin each guard (including a real `webview.util.js_bridge_call` resolution and
+  probe-forbidding tests for the path guard).
+
 
 
 

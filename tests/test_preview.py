@@ -17,6 +17,7 @@ import io
 import json
 import subprocess
 import sys
+import time
 import urllib.parse
 from pathlib import Path
 from typing import Any
@@ -753,4 +754,283 @@ def test_the_selection_recorder_is_not_an_attribute_of_the_bridge(
             f"{name} is reachable as an attribute of the bridge object; "
             "pywebview's js_bridge_call getattr() fallback would expose it"
         )
+
+
+# --- remote and device paths are refused before any probe (issue #76) --------
+#
+# setOutputDir, openOutputDir, convert and the preview bridge all probed a
+# page-supplied string with is_dir()/is_file() and answered only existence,
+# which made them a filesystem oracle for any directory the account can read -
+# and openOutputDir then handed the path to the OS to open. On Windows a UNC
+# value is worse than an oracle: the probe opens an SMB session to the host it
+# names and answers the challenge, which hands an attacker-run SMB server the
+# logged-in user's NetNTLMv2 response to relay or crack offline.
+#
+# These tests assert the refusal happens *before* the probe, by making the
+# probe itself fail the test: on Linux Path("\\\\host\\share").is_dir() is just a
+# relative directory name rather than a UNC reference, so asserting only the
+# error code would pass there without proving anything about Windows.
+
+
+@pytest.fixture
+def settings_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Point the durable settings file at a temp dir, and hand back its path.
+
+    The same pair of roots tests/test_settings.py redirects: the platform picks
+    between them, and faking sys.platform instead would take the Windows branch
+    of everything else the bridge touches (shutil.which inside the ffmpeg
+    probe). Without this, setOutputDir would write the real per-user settings.
+    """
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    return FluxAPI._settings_path()
+
+
+def _forbid_filesystem_probes(monkeypatch: pytest.MonkeyPatch, *methods: str) -> None:
+    """Make the named ``Path`` predicates raise if anything calls them."""
+
+    for name in methods:
+        def refuse(self: Path, _name: str = name) -> bool:
+            raise AssertionError(f"probed a page-supplied path with Path.{_name}")
+
+        monkeypatch.setattr(Path, name, refuse)
+
+
+def test_set_output_dir_refuses_a_unc_path_before_probing(
+    tmp_path: Path,
+    settings_file: Path,
+    api: FluxAPI,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    folder = tmp_path / "converted"
+    folder.mkdir()
+    assert api.setOutputDir(str(folder)) == {"ok": True, "outputDir": str(folder)}
+
+    _forbid_filesystem_probes(monkeypatch, "is_dir", "is_file")
+
+    for value in ("\\\\host\\share\\x", "//host/share/x"):
+        result = api.setOutputDir(value)
+
+        assert result.get("code") == "VALIDATION_ERROR", result
+        assert "local" in result.get("message", "").lower(), result
+        assert result.get("details", {}).get("path") == value
+
+    # Nothing was refused into storage, and the folder chosen above is still
+    # the configured one.
+    assert json.loads(settings_file.read_text(encoding="utf-8")) == {
+        "outputDir": str(folder)
+    }
+
+
+def test_open_output_dir_refuses_a_unc_path_before_opening(
+    api: FluxAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _forbid_filesystem_probes(monkeypatch, "is_dir", "is_file")
+
+    opened: list[object] = []
+
+    def forbidden_open(*args: object, **kwargs: object) -> None:
+        opened.append(args)
+        raise AssertionError("a remote path was handed to the OS to open")
+
+    # os.startfile only exists on Windows; raising=False keeps the same test
+    # valid on the platforms that open through subprocess instead.
+    monkeypatch.setattr(window_module.os, "startfile", forbidden_open, raising=False)
+    monkeypatch.setattr(window_module.subprocess, "run", forbidden_open)
+
+    for value in ("\\\\host\\share\\x", "//host/share/x"):
+        result = api.openOutputDir(value)
+
+        assert result.get("code") == "VALIDATION_ERROR", result
+        assert "local" in result.get("message", "").lower(), result
+        assert result.get("details", {}).get("path") == value
+
+    # The dict form the bridge is also called with is the same refusal.
+    dict_form = api.openOutputDir({"path": "\\\\host\\share"})
+    assert dict_form.get("code") == "VALIDATION_ERROR", dict_form
+    assert opened == []
+
+
+def test_convert_refuses_a_unc_output_dir_before_probing(
+    tmp_path: Path, api: FluxAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "photo.png"
+    source.write_bytes(b"not really a png")
+
+    _forbid_filesystem_probes(monkeypatch, "is_dir", "is_file")
+
+    for value in ("\\\\host\\share\\out", "//host/share/out"):
+        result = api.convert(
+            files=[{"path": str(source)}],
+            targetFormat="jpg",
+            options={"outputDir": value},
+        )
+
+        assert result.get("code") == "VALIDATION_ERROR", result
+        assert "jobId" not in result, result
+        assert "local" in result.get("message", "").lower(), result
+        assert result.get("details", {}).get("outputDir") == value
+
+    # Refused in the entry method, so no job was queued for the worker thread
+    # to probe from.
+    assert api._jobs == {}
+
+
+def test_convert_refuses_a_unc_input_path_before_probing(
+    tmp_path: Path, api: FluxAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = tmp_path / "out"
+    folder.mkdir()
+
+    # Only the input probe is forbidden here: the local output folder above is
+    # legitimately probed by the same call.
+    _forbid_filesystem_probes(monkeypatch, "is_file")
+
+    remote = "\\\\host\\share\\secret.png"
+    result = api.convert(
+        files=[{"path": str(tmp_path / "photo.png")}, {"path": remote}],
+        targetFormat="jpg",
+        options={"outputDir": str(folder)},
+    )
+
+    assert result.get("code") == "VALIDATION_ERROR", result
+    assert "jobId" not in result, result
+    assert "local" in result.get("message", "").lower(), result
+    assert result.get("details", {}).get("path") == remote
+    assert api._jobs == {}
+
+
+def test_preview_refuses_a_unc_path_before_probing(
+    api: FluxAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _forbid_filesystem_probes(monkeypatch, "is_file", "is_dir")
+
+    for value in ("\\\\host\\share\\x.png", "//host/share/x.png"):
+        result = api.getFilePreview(value)
+
+        assert result.get("code") == "VALIDATION_ERROR", result
+        assert "dataUrl" not in result and "icon" not in result
+        assert result.get("details", {}).get("path") == value
+        # The refusal is this guard's rather than the (also present) session
+        # selection gate's - which is what proves the guard is what refused.
+        assert "local" in result.get("message", "").lower(), result
+
+
+def test_video_preview_refuses_a_unc_path_on_its_own(
+    api: FluxAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """_video_preview is reachable straight off the bridge, so it owns the guard.
+
+    pywebview resolves an unknown bridge function with a getattr chain over the
+    js_api object (webview/util.py js_bridge_call), so a page can call this
+    method directly (issue #75). A remote path must be refused here too, and
+    before ffmpeg is located or spawned.
+    """
+    located: list[int] = []
+
+    def forbidden_spawn(
+        *args: object, **kwargs: object
+    ) -> subprocess.CompletedProcess[bytes]:
+        raise AssertionError("ffmpeg was spawned for a remote path")
+
+    monkeypatch.setattr(
+        window_module, "locate_ffmpeg", lambda: located.append(1) or Path("ffmpeg")
+    )
+    monkeypatch.setattr(window_module.subprocess, "run", forbidden_spawn)
+
+    for value in ("\\\\host\\share\\x.mp4", "//host/share/x.mp4"):
+        result = api._video_preview(Path(value), FluxAPI._PREVIEW_THUMB_MAX_EDGE)
+
+        assert result.get("code") == "VALIDATION_ERROR", result
+        assert "local" in result.get("message", "").lower(), result
+
+    assert located == [], "the guard must run before ffmpeg is even located"
+
+
+@pytest.mark.parametrize(
+    ("value", "refused"),
+    [
+        # UNC in either separator spelling, and the mixed ones Windows also
+        # resolves through the same redirector.
+        ("\\\\host\\share\\x", True),
+        ("//host/share/x", True),
+        ("\\/host/share", True),
+        ("/\\host/share", True),
+        # The device namespaces are made of the same leading pair.
+        ("\\\\?\\C:\\out", True),
+        ("\\\\.\\NUL", True),
+        # Drive-relative: resolves against a per-drive working directory
+        # neither the user nor the app can name.
+        ("C:out", True),
+        ("C:", True),
+        # A device name in a segment opens the device, extension or not.
+        ("C:\\out\\NUL", True),
+        ("C:\\out\\nul.txt", True),
+        ("C:/out/COM1", True),
+        # Leading whitespace is stripped before the test rather than hiding it.
+        ("  \\\\host\\share  ", True),
+        # Local forms keep working, including the POSIX absolute spelling
+        # every Linux test path has.
+        ("C:\\Users\\me\\out", False),
+        ("/tmp/flux", False),
+        ("converted", False),
+        ("~/out", False),
+        ("..\\out", False),
+        # Root-relative on the current drive: local, and the same directory is
+        # reachable as C:\Windows anyway.
+        ("\\Windows", False),
+        ("", False),
+    ],
+)
+def test_the_remote_path_predicate(value: str, refused: bool) -> None:
+    assert window_module._is_unc_or_device_path(value) is refused
+
+
+def test_local_paths_still_pass_the_remote_path_guard(
+    tmp_path: Path,
+    settings_file: Path,
+    api: FluxAPI,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A real session's paths must be untouched by the guard (issue #76).
+
+    On Linux every one of them starts with a single "/" - a root, not a UNC
+    reference - so this is the case a separator-counting mistake would break.
+    """
+    folder = tmp_path / "out"
+    folder.mkdir()
+    source = _write(tmp_path / "local.png", Image.new("RGB", (64, 64), (4, 8, 12)))
+
+    assert window_module._is_unc_or_device_path(str(folder)) is False
+
+    assert api.setOutputDir(str(folder)) == {"ok": True, "outputDir": str(folder)}
+
+    opened: list[object] = []
+    monkeypatch.setattr(
+        window_module.os, "startfile", lambda path: opened.append(path), raising=False
+    )
+    monkeypatch.setattr(
+        window_module.subprocess, "run", lambda args, **kwargs: opened.append(args)
+    )
+    assert api.openOutputDir(str(folder)) == {"opened": True}
+    assert len(opened) == 1, opened
+
+    _select(api, source)
+    assert api.getFilePreview(str(source))["dataUrl"].startswith("data:image/")
+
+    job = api.convert(
+        files=[{"path": str(source)}],
+        targetFormat="jpg",
+        options={"outputDir": str(folder)},
+    )
+    assert "jobId" in job, job
+
+    deadline = time.monotonic() + 30
+    progress: dict[str, Any] = {}
+    while time.monotonic() < deadline:
+        progress = api.getProgress(job["jobId"])
+        if progress.get("status") in {"complete", "error"}:
+            break
+        time.sleep(0.05)
+    assert progress.get("status") == "complete", progress
 

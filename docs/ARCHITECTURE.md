@@ -91,6 +91,27 @@ different threads). Paths are compared under
 `normcase(abspath(expanduser(path)))`, so case and separator differences between
 the dialog, the drop delivery and the page do not break a legitimate row.
 
+**The bridge exposes only the public allowlist, the drop path is not evidence,
+and page-supplied paths stay local.** Because pywebview resolves an unknown
+bridge name with a plain `getattr` chain over whatever was passed as `js_api`,
+`create_window()` passes no `js_api` object; it registers an explicit list
+(`FluxAPI.BRIDGE_METHODS`) through `window.expose()`, so an unlisted name
+resolves to nothing (issue #75), and `_video_preview` re-checks the selection
+set and the video-suffix allowlist itself rather than trusting `getFilePreview`
+to have done it. A drop path is admitted only if the platform actually queued
+it: a recording list installed as pywebview's drop queue remembers every
+`(name, path)` the OS drop delivered, pywebview's own handler consumes the queue
+entry before the listener runs, and the listener claims the event's
+`pywebviewFullPath` against that record — a synthetic `pywebviewEventHandler`
+event is neither admitted nor announced, and a delivery with no queue to check
+against fails closed (issue #74). Finally, page-supplied paths are checked
+lexically before any filesystem probe: `setOutputDir`, `openOutputDir`,
+`convert` (output folder and every input), `getFilePreview` and `_video_preview`
+refuse UNC and device spellings (`\\host\share`, `//host\share`, `\\?\…`,
+`\\.\…`, drive-relative `C:foo`, device-name segments like `NUL`) with
+`VALIDATION_ERROR`, so a page cannot make the app open an SMB session or use
+`is_dir()` as an existence oracle (issue #76).
+
 Video inputs are previewed as a poster frame: the same call runs the bundled
 ffmpeg with a fast seek one second in (`-ss` before `-i`), falls back to 00:00
 for clips shorter than that, and pipes one MJPEG frame back (no audio). The
@@ -164,8 +185,12 @@ the 100 MB cap. The toolchain is verified like the payload: `release.yml` and
 install it into a private folder (the `windows-latest` image ships its own
 unpinned copy, so a fallback to that would be the same hole), and every
 `actions/*` reference is pinned to a 40-character commit SHA - only the deploy
-job on Pages carries `pages: write` and `id-token: write`. A tag is not an
-authorisation on its own: the workflow's first check compares the tagged commit
+job on Pages carries `pages: write` and `id-token: write`. Every workflow runs
+`uv sync --locked`, the `uv_build` backend is pinned to an exact version rather
+than a range, and each release checkout sets `persist-credentials: false` so the
+job token does not sit in `.git/config` for the later build steps (issue #72). A
+tag is not an authorisation on its own: the workflow's first check compares the
+tagged commit
 with the default branch (`git merge-base --is-ancestor "$GITHUB_SHA"
 origin/main`, on a full-history checkout) and fails the `test` job - which
 `build-exe` needs - when the commit is not on `main`, and `build-exe` names a
@@ -298,7 +323,15 @@ class BaseConverter(ABC):
   container could otherwise make the log grow for the whole encode - and the
   animated-GIF chain caps frames (200) and total pixels (200 M), failing the
   file explicitly over either ceiling rather than retaining a gigabyte of
-  paletted frames.
+  paletted frames. The same rule covers the other file-chosen sizes: the
+  PDF-to-images path caps pages (`_PDF_MAX_PAGES = 200`) and accumulated page
+  pixels (`_PDF_MAX_TOTAL_PIXELS`), still images are refused from their header
+  above `_IMAGE_MAX_PIXELS` (40 Mpx) before `load()`, text reads and DOCX
+  archives are refused above `DOCUMENT_MAX_BYTES` (256 MB) — the DOCX bound is
+  the sum of the archive's declared `file_size`s, checked before mammoth
+  inflates anything — and PDF list nesting is clamped to `_MAX_LIST_DEPTH` (8)
+  with units below half the body size ignored when computing the indent unit
+  (issues #69, #70).
 - **Phase 2.2**: the video converter now writes MP4, WebM, MKV, MOV and AVI,
   and `FFmpegAudioConverter` (`audio_converter.py`, kind `audio`) extracts
   MP3, WAV, AIFF and Opus (Phase 2.5) from the same containers. Codec tables
