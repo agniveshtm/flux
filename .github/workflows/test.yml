@@ -28,7 +28,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
       - run: uv python install 3.12
-      - run: uv sync
+      - run: uv sync --locked
       - run: uv run pytest tests/
       - name: Validate PyInstaller spec syntax
         run: uv run python -c "compile(open('flux.spec', encoding='utf-8').read(), 'flux.spec', 'exec')"
@@ -117,7 +117,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
       - run: uv python install 3.12
-      - run: uv sync
+      - run: uv sync --locked
       - name: Build and validate the generated site
         # The same builder the Pages workflow deploys with. It fails on a
         # leftover placeholder, a broken local asset or anchor, a plaintext

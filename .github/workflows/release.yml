@@ -18,6 +18,10 @@ jobs:
           # default branch, so it needs history on both sides, not a
           # one-commit clone.
           fetch-depth: 0
+          # No later step needs the job token, and actions/checkout otherwise
+          # leaves it in .git/config for the rest of the job. The guard's own
+          # fetch below reaches the public repository anonymously.
+          persist-credentials: false
       - name: Verify the tagged commit is on main
         # A tag can point at any commit, including an unreviewed one on a side
         # branch, and pushing the tag is all it takes to publish. A tag whose
@@ -47,7 +51,7 @@ jobs:
           fi
       - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
       - run: uv python install 3.12
-      - run: uv sync
+      - run: uv sync --locked
       - run: uv run pytest tests/
 
   build-exe:
@@ -67,9 +71,15 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # This job holds contents: write, so the token actions/checkout
+          # persists in .git/config by default is the publishing credential -
+          # and every later step (uv sync, PyInstaller, the ffmpeg and Inno
+          # Setup downloads) could read it. Nothing here needs git auth.
+          persist-credentials: false
       - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
       - run: uv python install 3.12
-      - run: uv sync
+      - run: uv sync --locked
       - name: Build executable (PyInstaller)
         run: uv run pyinstaller flux.spec
       - name: Smoke test the built executable
