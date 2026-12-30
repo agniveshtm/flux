@@ -23,6 +23,7 @@ an HTML document round-trips its pipe table.
 
 from __future__ import annotations
 
+import struct
 import subprocess
 import sys
 import threading
@@ -39,6 +40,8 @@ from flux.services.documents import (
     MARKDOWN_OUTPUT_FORMATS,
     PDF_INPUT_FORMATS,
     TEXT_OUTPUT_FORMATS,
+    DocumentTooLargeError,
+    docx_to_markdown,
     render_html,
     render_text,
 )
@@ -49,7 +52,7 @@ from flux.services.documents_converter import (
     PlainTextConverter,
 )
 from flux.services.pdf_print import print_available
-from docx_fixture import write_docx
+from docx_fixture import minimal_docx, write_docx
 from pdf_fixture import write_pdf
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -742,3 +745,155 @@ def test_an_empty_docx_writes_no_markdown(tmp_path: Path) -> None:
     result = _convert(tmp_path, source, "md", converter=ToMarkdownConverter())
     assert result.errors and "no text found" in result.errors[0]
     assert result.output_paths == []
+
+
+# --- the parse allocations are bounded (issue #70) ----------------------------
+
+
+def _declare_part_size(archive: bytes, name: bytes, size: int) -> bytes:
+    """Rewrite one zip entry's declared uncompressed size in the directory.
+
+    The DOCX bomb is a *declared* number: a few-KB archive whose parts claim
+    gigabytes of XML, which mammoth then inflates and parses into a DOM tree.
+    Patching the central-directory field is how a test writes that archive
+    without allocating the bytes it lies about.
+    """
+    out = bytearray(archive)
+    end_of_directory = out.rindex(b"PK\x05\x06")
+    directory_size, directory_offset = struct.unpack_from(
+        "<II", out, end_of_directory + 12
+    )
+    walk = directory_offset
+    while walk < directory_offset + directory_size:
+        name_len, extra_len, comment_len = struct.unpack_from("<HHH", out, walk + 28)
+        entry = bytes(out[walk + 46 : walk + 46 + name_len])
+        if entry == name:
+            # The uncompressed size is the field at +24 of a directory header.
+            struct.pack_into("<I", out, walk + 24, size)
+        walk += 46 + name_len + extra_len + comment_len
+    return bytes(out)
+
+
+def test_a_docx_that_declares_a_huge_expansion_is_refused(
+    tmp_path: Path,
+) -> None:
+    """A few-KB archive describing gigabytes of parts fails the file.
+
+    mammoth hands the archive to `zipfile`, inflates each OOXML part and parses
+    it into an `xml.dom.minidom` tree inside the one process that runs every
+    conversion, so the declared expansion is measured before it is parsed.
+    """
+    archive = minimal_docx([("paragraph", [("Some text", "")])])
+    source = tmp_path / "bomb.docx"
+    source.write_bytes(
+        _declare_part_size(archive, b"word/document.xml", 3 * 1024**3)
+    )
+
+    result = _convert(tmp_path, source, "md", converter=ToMarkdownConverter())
+
+    assert result.errors and "could not read the DOCX" in result.errors[0]
+    assert "expands to more than" in result.errors[0]
+    assert result.output_paths == []
+    assert list((tmp_path / "out").iterdir()) == []
+
+
+def test_the_docx_guard_fires_before_mammoth_sees_the_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Refused from the archive directory, not after the inflation starts."""
+
+    def parse(*args: object, **kwargs: object) -> None:
+        raise AssertionError("mammoth was handed an archive over the cap")
+
+    monkeypatch.setattr("mammoth.convert_to_html", parse)
+    archive = minimal_docx([("paragraph", [("Some text", "")])])
+    source = tmp_path / "bomb.docx"
+    source.write_bytes(
+        _declare_part_size(archive, b"word/document.xml", 3 * 1024**3)
+    )
+
+    with pytest.raises(DocumentTooLargeError):
+        docx_to_markdown(source)
+
+
+def test_a_text_file_past_the_read_cap_is_refused_not_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The whole-file read is one allocation sized by the file itself.
+
+    The cap is patched down to a handful of bytes so a file the test can write
+    crosses it; the message still names the limit, and the row fails alone.
+    """
+    monkeypatch.setattr(documents, "DOCUMENT_MAX_BYTES", 64)
+    source = _write(tmp_path, "notes.md", "# Title\n" + "x" * 200)
+
+    result = _convert(tmp_path, source, "txt")
+
+    assert result.errors and "could not read notes.md" in result.errors[0]
+    assert "larger than 64 bytes" in result.errors[0]
+    assert result.output_paths == []
+    assert list((tmp_path / "out").iterdir()) == []
+
+
+def test_an_html_file_past_the_read_cap_reports_per_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(documents, "DOCUMENT_MAX_BYTES", 64)
+    source = _write(
+        tmp_path, "page.html", "<html><body>" + "x" * 200 + "</body></html>"
+    )
+
+    result = _convert(tmp_path, source, "md", converter=ToMarkdownConverter())
+
+    assert result.errors and "could not read the HTML" in result.errors[0]
+    assert "larger than 64 bytes" in result.errors[0]
+    assert result.output_paths == []
+
+
+def test_the_read_cap_is_a_limit_and_not_a_reservation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A file exactly at the cap converts; one byte more is the refusal.
+
+    The read asks for `cap + 1` bytes to tell the two apart, so the boundary is
+    the one place an off-by-one would quietly refuse a legitimate file. The cap
+    is taken from the bytes on disk, which is what the read counts.
+    """
+    at_cap = _write(tmp_path, "at.md", DOCUMENT)
+    monkeypatch.setattr(
+        documents, "DOCUMENT_MAX_BYTES", at_cap.stat().st_size
+    )
+
+    assert _convert(tmp_path, at_cap, "txt").errors == []
+
+    over_cap = _write(tmp_path, "over.md", DOCUMENT + "x")
+    result = _convert(tmp_path, over_cap, "txt")
+    assert result.errors and "larger than" in result.errors[0]
+
+
+def test_the_bounded_read_decodes_like_read_text_did(tmp_path: Path) -> None:
+    """Same bytes in, same text out as `read_text` for a normal-size file.
+
+    The cap changed how the read happens - one bounded `read` instead of
+    `read_text()` - and must not change what a document decodes to: the BOM
+    dropped, undecodable bytes replaced, and universal newlines, which is what
+    keeps the CRLF of a file written by a Windows editor out of the output.
+    Decoding the bounded bytes by hand instead of through a text wrapper is
+    where the newlines would be lost.
+    """
+    from flux.services.documents import _read_text_bounded
+
+    payloads = {
+        "crlf.md": b"# Title\r\n\r\nBody line.\r\n",
+        # A lone CR is a newline to universal newlines and a character to
+        # everything else.
+        "cr.md": b"# Title\rBody line.\n",
+        "bom.md": "# Title\n".encode("utf-8-sig"),
+        "latin.md": b"# Caf\xe9\n",
+    }
+    for name, payload in payloads.items():
+        path = tmp_path / name
+        path.write_bytes(payload)
+        assert _read_text_bounded(path) == path.read_text(
+            encoding="utf-8-sig", errors="replace"
+        ), name

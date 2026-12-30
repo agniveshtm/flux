@@ -36,6 +36,8 @@ from flux.services.documents import (
     MARKDOWN_SOURCE_OUTPUT_FORMATS,
     PDF_INPUT_FORMATS,
     TEXT_OUTPUT_FORMATS,
+    DocumentTooLargeError,
+    _read_text_bounded,
     docx_reader_available,
     docx_to_markdown,
     html_reader_available,
@@ -141,7 +143,7 @@ class MarkdownConverter(DocumentConverter):
     def _encode(self, source: Path, output_path: Path) -> tuple[bool, str | None]:
         try:
             text = _read_markdown(source)
-        except OSError as exc:
+        except (OSError, DocumentTooLargeError) as exc:
             return False, f"could not read {source.name}: {exc}"
 
         try:
@@ -292,7 +294,7 @@ class PlainTextConverter(DocumentConverter):
 
         try:
             text = _read_markdown(source)
-        except OSError as exc:
+        except (OSError, DocumentTooLargeError) as exc:
             return False, f"could not read {source.name}: {exc}"
         return _write_text(render_text(text), output_path)
 
@@ -316,8 +318,11 @@ def _read_markdown(source: Path) -> str:
     instead of becoming a stray character, and with `errors="replace"` so a file
     in some other encoding still converts - failing the row over one
     mis-encoded byte is the worse answer for a converter.
+
+    Bounded at `documents.DOCUMENT_MAX_BYTES`: the read is one allocation of the
+    file's own size, and the size is the author's to choose.
     """
-    return source.read_text(encoding="utf-8-sig", errors="replace")
+    return _read_text_bounded(source)
 
 
 def _print_to_pdf(
