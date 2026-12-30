@@ -615,6 +615,32 @@ def test_pages_workflow_rebuilds_on_release_schedule_and_dispatch() -> None:
     assert "branches: [main]" in text
 
 
+def test_pages_workflow_rebuilds_when_the_release_workflow_succeeds() -> None:
+    """A release published by release.yml does not raise `release: published`.
+
+    GitHub suppresses events raised with the repository's GITHUB_TOKEN (except
+    workflow_dispatch and repository_dispatch), so the release created by
+    softprops/action-gh-release in release.yml never started pages.yml via the
+    `release` trigger: v0.7.2's site stayed on v0.7.1 until a manual
+    `workflow_dispatch` (run 52814859202) rebuilt it. `workflow_run` on
+    release.yml is the trigger that actually fires, and it must accept only a
+    successful run - a failed release gate completes the workflow too, with no
+    release published.
+    """
+    text = PAGES_WORKFLOW.read_text(encoding="utf-8")
+    on_block = text[text.index("on:"):text.index("permissions:")]
+    assert "  workflow_run:" in on_block, "pages.yml has no workflow_run trigger"
+    run_block = on_block[on_block.index("  workflow_run:"):on_block.index("  schedule:")]
+    assert re.search(r"workflows:\s*\[release\]", run_block)
+    assert "types: [completed]" in run_block
+    build_job = text[text.index("\n  build:"):text.index("\n  deploy:")]
+    guard = (
+        "if: github.event_name != 'workflow_run' || "
+        "github.event.workflow_run.conclusion == 'success'"
+    )
+    assert guard in build_job, "the build job does not gate on a successful release run"
+
+
 def test_pages_workflow_builds_with_the_generator_not_by_hand() -> None:
     text = PAGES_WORKFLOW.read_text(encoding="utf-8")
     assert "scripts/build-site.py" in text
