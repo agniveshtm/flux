@@ -889,6 +889,32 @@ now the survey half only. Everything else in this entry stands._
   pin each guard (including a real `webview.util.js_bridge_call` resolution and
   probe-forbidding tests for the path guard).
 
+## 2026-12-31 — The site follows the release workflow, not only the release event
+
+- **Decision:** `pages.yml` also triggers on `workflow_run` for the `release`
+  workflow (`types: [completed]`), and its `build` job runs only when that
+  workflow concluded `success`; all other triggers behave as before.
+  `release: published` stays for releases published by hand or with `gh`'s own
+  credentials.
+- **Context:** v0.7.2 was published by `release.yml` and the live site stayed
+  on v0.7.1. `release.yml` creates the release with the repository
+  `GITHUB_TOKEN` (softprops/action-gh-release), and GitHub suppresses events
+  raised with that token except `workflow_dispatch` and
+  `repository_dispatch`, so `release: published` never started `pages.yml`.
+  The only run after the tag was the bump commit's `push` run, which finished
+  before the release was published and therefore built v0.7.1 as latest.
+- **Alternatives:** calling `gh workflow run pages.yml` from `release.yml`
+  (needs `actions: write` on the job that holds the build steps and publishing
+  credential, and the project deliberately drops unnecessary tokens); a PAT or
+  GitHub App token that does raise events (new secret to rotate); relying on
+  the weekly cron (the site would lag a release by days).
+- **Why:** `workflow_run` adds no secret, no permission and no credential to
+  the release job, and fires on the same workflow that publishes the release.
+- **Consequence:** a successful `release` run rebuilds and deploys the site
+  with the new release as latest, and a failed release run builds nothing.
+  `tests/test_site.py` pins the trigger and the success-only guard; the site
+  was rebuilt for v0.7.2 with `workflow_dispatch` while the fix landed.
+
 
 
 

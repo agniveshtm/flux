@@ -548,4 +548,10 @@ through as literals. Tested in Git Bash - curl receives exactly two arguments.
 
 - Tests 482 passed (2:07 on the Windows suite), all green after the bump; the README's sample pytest output was refreshed to the real run, and the tag is `v0.7.2`.
 
+## 2026-12-31 (The site actually follows a release — `workflow_run` on `release.yml`)
+
+- **The site stayed on v0.7.1 after v0.7.2 shipped although `pages.yml` lists `release: published`.** The release was created by `release.yml` with the repository's `GITHUB_TOKEN`, and GitHub suppresses events raised with that token except `workflow_dispatch` and `repository_dispatch`, so no release-event run ever started; the bump commit's `push` run (18:21–18:22 UTC) finished before the release was published (18:23–18:26 UTC) and built v0.7.1 as latest.
+- `pages.yml` now also triggers on `workflow_run` for the `release` workflow (`types: [completed]`), with the `build` job gated on `github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'` so a failed release run publishes nothing; `release: published` remains for releases published by hand. The site was rebuilt for v0.7.2 with `workflow_dispatch` (run 52814859202) on 2026-12-30 while this fix was being prepared.
+- Tests 482 → 483 (`test_site.py`: the `workflow_run` trigger on `release` and the success-only build guard), all green; the guard was falsified by removing it and dropping the success condition.
+
 

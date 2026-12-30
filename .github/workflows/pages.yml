@@ -5,8 +5,15 @@ name: Deploy site to Pages
 # The page is generated, not edited: docs/index.html is a template whose version,
 # download links, sizes, SHA-256, format matrix, changelog and recent commits
 # are filled from the latest GitHub release, ConverterRegistry and
-# pyproject.toml. A release therefore updates the site with no commit at all,
-# which is why `release: published` is a trigger alongside main.
+# pyproject.toml. A release therefore updates the site with no commit at all.
+#
+# Two release triggers are needed, not one. A release published by hand (the
+# GitHub UI or `gh release create`) raises `release: published` and starts this
+# workflow. One published by release.yml does not: it uses the repository's
+# GITHUB_TOKEN, and GitHub suppresses every event that token raises except
+# `workflow_dispatch` and `repository_dispatch`. So the automatic path is
+# `workflow_run` on the release workflow's completion instead (v0.7.2 was
+# published that way and the `release: published` run never happened).
 on:
   push:
     branches: [main]
@@ -26,7 +33,14 @@ on:
       - "src/flux/frontend/assets/fonts/**"
       - ".github/workflows/pages.yml"
   release:
+    # Only fires for releases published by a person or by gh with its own
+    # credentials; workflow-published releases take the workflow_run path.
     types: [published]
+  workflow_run:
+    # release.yml creates the GitHub release with GITHUB_TOKEN, whose events do
+    # not start other workflows, so listen for that workflow's completion.
+    workflows: [release]
+    types: [completed]
   schedule:
     # Weekly, so "recent commits" and any release metadata stay fresh even when
     # nothing is pushed.
@@ -42,6 +56,10 @@ concurrency:
 
 jobs:
   build:
+    # workflow_run fires on every completed release run, including one whose
+    # test or build gate failed and published nothing. Only a successful run
+    # gets a build; every other trigger is unaffected.
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.build.outputs.version }}

@@ -705,7 +705,10 @@ controller at the end of the body.
 
 `pages.yml` runs the builder (checkout, `uv sync`, `uv run python
 scripts/build-site.py --out _site`) and uploads `_site/`. It rebuilds on a push
-to `main` that touches a source the page reads, on `release: published`, weekly,
+to `main` that touches a source the page reads, on `release: published` (a
+release published by hand), on the successful completion of the `release`
+workflow (`workflow_run` - a release published by `release.yml`'s own
+`GITHUB_TOKEN` does not raise `release: published` to other workflows), weekly,
 and on manual dispatch; the deploy job smoke-checks the live page, its assets
 and the installer URL it links to before the run is green. `test.yml` runs the
 same build on every pull request, so a page that would not publish fails there.
