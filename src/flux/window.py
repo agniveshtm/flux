@@ -8,6 +8,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 import uuid
 import weakref
 from collections.abc import Iterable
@@ -141,6 +142,136 @@ def _was_selected(api: Any, path: str) -> bool:
         return _selection_key(path) in _SELECTED_PATHS.get(api, ())
 
 
+# --- drop provenance --------------------------------------------------------
+#
+# The session selection set is the boundary between page script and local
+# files, so the drop half cannot take the path in the event the page posts: a
+# script can post pywebviewEventHandler with type 'drop' and its own file entry,
+# and pywebview only overwrites pywebviewFullPath for a file name that matches
+# an entry of its drop queue - an unmatched entry keeps the path the page wrote
+# (webview/util.py js_bridge_call, the `continue` on an empty match). The queue
+# itself cannot be consulted from the drop callback either: util.py removes the
+# matched entry *before* it starts the handlers, so by then the genuine entry is
+# already gone. What is left is to record the queue as the platform fills it.
+
+
+def _queued_drop_path(entry: Any) -> str | None:
+    """The filesystem path carried by one entry of pywebview's drop queue.
+
+    webview/platforms/edgechromium.py (FilesDropped) queues ``(basename,
+    fullpath)`` tuples, and webview/util.py unquotes the fullpath before
+    handing it to the DOM handlers, so the queue has to be unquoted the same
+    way here for the two sides to be comparable.
+    """
+    if isinstance(entry, (list, tuple)):
+        if len(entry) < 2:
+            return None
+        raw = entry[1]
+    else:
+        raw = entry
+    if not isinstance(raw, str):
+        return None
+    path = urllib.parse.unquote(raw)
+    return path if path.strip() else None
+
+
+class _DropProvenanceLedger(list):
+    """The list that pywebview's drop queue holds, that also remembers its past.
+
+    It stays a list so webview/util.py keeps working against it unchanged -
+    iteration to match a dropped file, and ``remove()`` to consume the match -
+    while every entry the platform appends is copied into a private record that
+    ``remove()`` does not touch. That record is what the drop listener admits
+    paths against, because util.py consumes the list entry before the handler
+    runs.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._lock = threading.Lock()
+        # Canonical path -> the queued paths spelling it, one per queued file so
+        # a gesture that really did deliver the same file twice is admitted
+        # twice.
+        self._queued: dict[str, list[str]] = {}
+
+    def __iadd__(self, entries: Iterable[Any]) -> "_DropProvenanceLedger":
+        items = list(entries)
+        self._record(items)
+        super().__iadd__(items)
+        return self
+
+    def append(self, entry: Any) -> None:
+        self._record([entry])
+        super().append(entry)
+
+    def extend(self, entries: Iterable[Any]) -> None:
+        items = list(entries)
+        self._record(items)
+        super().extend(items)
+
+    def _record(self, entries: list[Any]) -> None:
+        with self._lock:
+            for entry in entries:
+                path = _queued_drop_path(entry)
+                if path is not None:
+                    self._queued.setdefault(_selection_key(path), []).append(path)
+
+    def claim(self, path: str) -> str | None:
+        """The queued path `path` came from, consuming it, or None.
+
+        Consumed on use: a single OS drop is delivered once, so a later event
+        offering the same path is a replay or a forgery rather than a second
+        drop. What comes back is the platform's own spelling of the path, which
+        is what the page is told about, not the spelling the event carried.
+        """
+        key = _selection_key(path)
+        with self._lock:
+            queued = self._queued.get(key)
+            if not queued:
+                return None
+            path_spelled_by_platform = queued.pop()
+            if not queued:
+                del self._queued[key]
+            return path_spelled_by_platform
+
+
+_DROP_LEDGER_LOCK = threading.Lock()
+
+
+def _drop_provenance_ledger() -> _DropProvenanceLedger | None:
+    """Install (once) the recording list as pywebview's drop queue.
+
+    Every pywebview module reaches the queue through the shared ``_dnd_state``
+    dict, so replacing its ``paths`` value is enough for the platform's own
+    appends to be recorded; the returned ledger is the same object on every
+    later call, which keeps the install idempotent across attach calls.
+
+    Returns None when pywebview's internals are not the shape this was written
+    against (a future release moving the queue elsewhere). The caller then
+    admits nothing rather than falling back to trusting the event payload.
+    """
+    try:
+        from webview.dom import _dnd_state
+    except Exception:
+        return None
+    if not isinstance(_dnd_state, dict):
+        return None
+
+    with _DROP_LEDGER_LOCK:
+        current = _dnd_state.get("paths")
+        if isinstance(current, _DropProvenanceLedger):
+            return current
+        if not isinstance(current, list):
+            # Creating the key in a dict we do not recognise would widen a
+            # pywebview invariant we cannot verify.
+            return None
+        ledger = _DropProvenanceLedger()
+        # Entries the platform already queued are real drops too.
+        ledger.extend(current)
+        _dnd_state["paths"] = ledger
+        return ledger
+
+
 class FluxAPI:
     def __init__(
         self,
@@ -215,24 +346,40 @@ class FluxAPI:
         resolve its dropped rows. Without this registration, drops still
         work in the UI but arrive without filesystem paths and cannot be
         converted.
+
+        The event is not evidence on its own, though: page script can post the
+        same drop event, and pywebview leaves a client-supplied
+        "pywebviewFullPath" alone for a file name it did not queue. So the
+        queue is recorded as the platform fills it (see
+        _drop_provenance_ledger) and a path is admitted only if the platform
+        really delivered it (issue #74).
         """
+        ledger = _drop_provenance_ledger()
 
         def on_drop(event: dict) -> None:
             try:
+                # No queue to check against means nothing is provable, so
+                # nothing is admitted; the rows still arrive name-only.
+                if ledger is None:
+                    return
                 files = (event.get("dataTransfer") or {}).get("files") or []
                 delivered = []
                 for file in files:
                     if not isinstance(file, dict):
                         continue
                     path = file.get("pywebviewFullPath")
-                    if isinstance(path, str) and path.strip():
-                        delivered.append(
-                            {
-                                "name": file.get("name") or Path(path).name,
-                                "path": path,
-                                "size": file.get("size") or 0,
-                            }
-                        )
+                    if not isinstance(path, str) or not path.strip():
+                        continue
+                    queued = ledger.claim(path)
+                    if queued is None:
+                        continue
+                    delivered.append(
+                        {
+                            "name": file.get("name") or Path(queued).name,
+                            "path": queued,
+                            "size": file.get("size") or 0,
+                        }
+                    )
                 if delivered:
                     # The page resolves the dropped rows against these paths
                     # and re-requests their previews, so they are user-chosen
@@ -305,6 +452,7 @@ class FluxAPI:
                 "VALIDATION_ERROR",
                 "An output directory is required.",
             )
+
 
         input_paths = self._input_paths(files)
         if input_paths is None:
@@ -511,6 +659,7 @@ class FluxAPI:
             return self._error("VALIDATION_ERROR", "A folder path is required.")
 
         value = (path or "").strip()
+
         if value and not Path(value).expanduser().is_dir():
             return self._error(
                 "VALIDATION_ERROR", "Folder does not exist.", {"path": value}
@@ -542,7 +691,8 @@ class FluxAPI:
     # reach by naming its path. Every place a user supplies a path goes through
     # the module-level _remember_selected_paths (see there for why it is not a
     # method): pickFiles records the dialog result and the drop listener
-    # records the paths pywebview delivers. Nothing else needs to: convert()
+    # records the paths pywebview's drop queue actually delivered (and nothing
+    # else the event claims). Nothing else needs to: convert()
     # and pickOutputDir() do not create rows, and an output path is never
     # previewed (the row keeps previewing its input).
 
@@ -736,6 +886,7 @@ class FluxAPI:
         frame), falling back to 00:00 for clips shorter than that. Seeking
         before -i keeps it a fast seek rather than a decode from the start.
         """
+
         ffmpeg = locate_ffmpeg()
         if ffmpeg is None:
             return self._error(

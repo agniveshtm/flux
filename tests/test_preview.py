@@ -14,13 +14,16 @@ from __future__ import annotations
 
 import base64
 import io
+import json
 import subprocess
 import sys
+import urllib.parse
 from pathlib import Path
 from typing import Any
 
 import pytest
 from PIL import Image
+from webview import dom as webview_dom
 
 from flux import window as window_module
 from flux.window import FluxAPI
@@ -41,6 +44,22 @@ def _completed(
 @pytest.fixture
 def api() -> FluxAPI:
     return FluxAPI()
+
+
+@pytest.fixture(autouse=True)
+def _clean_drop_queue() -> Any:
+    """Give every test an empty pywebview drop queue.
+
+    _dnd_state is process-global module state: a path one test queued would
+    still be queued for the next (and the ledger the listener installs there
+    remembers it), so the queue is swapped for a fresh one and put back.
+    """
+    original = webview_dom._dnd_state["paths"]
+    webview_dom._dnd_state["paths"] = []
+    try:
+        yield
+    finally:
+        webview_dom._dnd_state["paths"] = original
 
 
 def _write(path: Path, image: Image.Image) -> Path:
@@ -111,30 +130,89 @@ def _select(api: FluxAPI, *paths: Path | str) -> None:
     assert "paths" in result, result
 
 
-def _drop(api: FluxAPI, *paths: Path | str) -> _StubWindow:
-    """Deliver a drop through the real listener, in pywebview's event shape.
-
-    Dropped rows are created without paths and only become previewable once
-    Python pushes the real ones back (flux-dropped-paths), so the delivery
-    itself is what has to admit them.
-    """
+def _attach(api: FluxAPI) -> _StubWindow:
+    """A stub window with the drop listener registered on it."""
     window = _StubWindow()
     api._window = window
     api.attach_drop_listener(window)
     assert window.drop_handlers, "attach_drop_listener registered nothing"
-    window.drop_handlers[0].callback(
-        {
-            "dataTransfer": {
-                "files": [
-                    {
-                        "name": Path(path).name,
-                        "pywebviewFullPath": str(path),
-                        "size": Path(path).stat().st_size,
-                    }
-                    for path in paths
-                ]
-            }
-        }
+    return window
+
+
+def _deliver(window: _StubWindow, files: list[dict[str, Any]]) -> None:
+    """Hand `files` to the registered drop handler as pywebview would."""
+    window.drop_handlers[0].callback({"dataTransfer": {"files": files}})
+
+
+def _bridge_drop_event(files: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Apply webview/util.py's js_bridge_call drop branch to `files`.
+
+    That branch matches each file's name against the queued drops, stamps the
+    queued path into pywebviewFullPath and removes the matched entry - and
+    `continue`s past an unmatched file, leaving whatever pywebviewFullPath the
+    page put there. Reproduced so the tests drive the listener with the event
+    the real bridge would hand it.
+    """
+    for file in files:
+        matched = [
+            queued
+            for queued in webview_dom._dnd_state["paths"]
+            if urllib.parse.unquote(queued[0]) == file["name"]
+        ]
+        if matched:
+            file["pywebviewFullPath"] = urllib.parse.unquote(matched[0][1])
+            webview_dom._dnd_state["paths"].remove(matched[0])
+    return files
+
+
+def _drop(api: FluxAPI, *paths: Path | str) -> _StubWindow:
+    """Deliver a genuine drop through the real listener, in pywebview's shape.
+
+    Dropped rows are created without paths and only become previewable once
+    Python pushes the real ones back (flux-dropped-paths), so the delivery
+    itself is what has to admit them. A real drop reaches Python in two steps -
+    the platform appends (basename, fullpath) to pywebview's drop queue
+    (webview/platforms/edgechromium.py, FilesDropped), then webview/util.py
+    stamps the queued path onto the page's file entries - and both are
+    reproduced here, because the listener admits a path only if the platform
+    queued it.
+    """
+    window = _attach(api)
+    webview_dom._dnd_state["paths"] += [(Path(path).name, str(path)) for path in paths]
+    files = _bridge_drop_event(
+        [
+            {"name": Path(path).name, "size": Path(path).stat().st_size}
+            for path in paths
+        ]
+    )
+    # A helper that produced unstamped entries would be exercising the forge
+    # path instead of a real drop.
+    assert all("pywebviewFullPath" in file for file in files), files
+    _deliver(window, files)
+    return window
+
+
+def _forge_drop(api: FluxAPI, *paths: Path | str) -> _StubWindow:
+    """Fire the handler with a drop event the page composed itself.
+
+    Page script can post pywebviewEventHandler with type 'drop' and any file
+    entries it likes; pywebview stamps pywebviewFullPath only for a name that
+    matches a queued drop, so with nothing queued the path the page wrote is
+    what reaches the listener.
+    """
+    window = _attach(api)
+    _deliver(
+        window,
+        _bridge_drop_event(
+            [
+                {
+                    "name": Path(path).name,
+                    "pywebviewFullPath": str(path),
+                    "size": Path(path).stat().st_size,
+                }
+                for path in paths
+            ]
+        ),
     )
     return window
 
@@ -351,6 +429,7 @@ def test_unknown_suffix_is_not_previewable(tmp_path: Path, api: FluxAPI) -> None
     assert "dataUrl" not in result
     assert result.get("code") == "VALIDATION_ERROR"
 
+
 def test_documents_and_audio_answer_with_an_icon_not_an_error(
     tmp_path: Path, api: FluxAPI
 ) -> None:
@@ -433,6 +512,110 @@ def test_dropped_path_is_previewable_after_delivery(
     assert any("flux-dropped-paths" in script for script in window.scripts), window.scripts
 
 
+def test_a_forged_drop_path_is_neither_admitted_nor_announced(
+    tmp_path: Path, api: FluxAPI
+) -> None:
+    """The path in a drop event is page input, not evidence (issue #74).
+
+    Page script can post pywebviewEventHandler with type 'drop' and its own
+    file entries, and pywebview stamps pywebviewFullPath only for a name that
+    matches a queued drop - an unmatched entry keeps the path the page wrote
+    (webview/util.py js_bridge_call). Trusting that path made every local image
+    and video readable through getFilePreview, so a path the platform never
+    queued must neither join the session selection nor reach the page.
+    """
+    forged = _write(tmp_path / "forged.png", Image.new("RGB", (64, 64), (7, 8, 9)))
+
+    window = _forge_drop(api, forged)
+
+    assert window.scripts == [], window.scripts
+    result = api.getFilePreview(str(forged))
+    assert result.get("code") == "VALIDATION_ERROR", result
+    assert "dataUrl" not in result and "icon" not in result
+
+
+def test_only_the_platform_queued_file_of_a_drop_is_admitted(
+    tmp_path: Path, api: FluxAPI
+) -> None:
+    # A forged entry can ride along in a genuine drop event, where it would be
+    # harder to spot than a wholly synthetic one. Only the file the platform
+    # queued may be admitted and announced.
+    genuine = _write(tmp_path / "genuine.png", Image.new("RGB", (64, 64), (1, 60, 1)))
+    forged = _write(tmp_path / "forged.png", Image.new("RGB", (64, 64), (60, 1, 1)))
+
+    window = _attach(api)
+    webview_dom._dnd_state["paths"] += [(genuine.name, str(genuine))]
+    _deliver(
+        window,
+        _bridge_drop_event(
+            [
+                {"name": genuine.name, "size": genuine.stat().st_size},
+                {
+                    "name": forged.name,
+                    "pywebviewFullPath": str(forged),
+                    "size": forged.stat().st_size,
+                },
+            ]
+        ),
+    )
+
+    assert api.getFilePreview(str(genuine))["dataUrl"].startswith("data:image/")
+    assert api.getFilePreview(str(forged)).get("code") == "VALIDATION_ERROR"
+    announced = [script for script in window.scripts if "flux-dropped-paths" in script]
+    assert len(announced) == 1, window.scripts
+    assert json.dumps(str(genuine)) in announced[0], announced[0]
+    assert json.dumps(str(forged)) not in announced[0], announced[0]
+    assert json.dumps(forged.name) not in announced[0], announced[0]
+
+
+def test_a_drop_path_is_admitted_only_once(tmp_path: Path, api: FluxAPI) -> None:
+    # One OS drop is delivered once, so a later event naming the same file is a
+    # replay rather than a second drop: the queued path is consumed by the
+    # delivery that admitted it.
+    source = _write(tmp_path / "once.png", Image.new("RGB", (64, 64), (5, 5, 50)))
+
+    window = _drop(api, source)
+    _deliver(
+        window,
+        [
+            {
+                "name": source.name,
+                "pywebviewFullPath": str(source),
+                "size": source.stat().st_size,
+            }
+        ],
+    )
+
+    announced = [script for script in window.scripts if "flux-dropped-paths" in script]
+    assert len(announced) == 1, window.scripts
+
+
+def test_drop_admission_fails_closed_without_the_platform_queue(
+    tmp_path: Path, api: FluxAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A pywebview whose drop queue is not where this expects it (a future
+    # release moving it) leaves nothing to verify provenance against. The
+    # listener then admits nothing - the rows still arrive name-only - instead
+    # of falling back to trusting the event payload.
+    source = _write(tmp_path / "unverifiable.png", Image.new("RGB", (64, 64), (3, 3, 3)))
+    monkeypatch.setattr(webview_dom, "_dnd_state", {})
+
+    window = _attach(api)
+    _deliver(
+        window,
+        [
+            {
+                "name": source.name,
+                "pywebviewFullPath": str(source),
+                "size": source.stat().st_size,
+            }
+        ],
+    )
+
+    assert window.scripts == [], window.scripts
+    assert api.getFilePreview(str(source)).get("code") == "VALIDATION_ERROR"
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="only Windows paths fold case")
 def test_selection_match_ignores_windows_case(tmp_path: Path, api: FluxAPI) -> None:
     # The page echoes back the path Python gave it, but Windows paths are
@@ -510,3 +693,4 @@ def test_the_selection_recorder_is_not_an_attribute_of_the_bridge(
             f"{name} is reachable as an attribute of the bridge object; "
             "pywebview's js_bridge_call getattr() fallback would expose it"
         )
+
