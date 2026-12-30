@@ -18,7 +18,10 @@ dependencies = [
 flux = "flux.main:main"
 
 [build-system]
-requires = ["uv_build>=0.14.0,<0.15.0"]
+# An exact pin, not a range: the PEP 517 backend compiles the wheel that ships
+# in the installer. uv uses its bundled backend when the running uv matches and
+# downloads this pinned wheel otherwise, so the version is fixed either way.
+requires = ["uv_build==0.14.0"]
 build-backend = "uv_build"
 
 [dependency-groups]

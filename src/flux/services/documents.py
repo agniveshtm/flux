@@ -13,8 +13,10 @@ document is actually converted), and the gate needs no import to answer.
 from __future__ import annotations
 
 import html
+import io
 import re
 import unicodedata
+import zipfile
 from dataclasses import dataclass
 from importlib.util import find_spec
 from urllib.parse import unquote
@@ -87,15 +89,82 @@ def docx_reader_available() -> bool:
         return False
 
 
+# Ceiling on what one document conversion will allocate. Readings that happen
+# in a single allocation - a text file read whole, a DOCX whose OOXML parts the
+# zip expands for mammoth - take their size from the file's author, and every
+# conversion runs inside the one process that also drives the window, so an
+# unbounded one takes the whole app's working set with it. 256 MB is far past
+# any document a user converts on purpose and far short of what the process can
+# afford, which is the same reasoning `window._MAX_PREVIEW_BYTES` follows.
+DOCUMENT_MAX_BYTES = 256 * 1024 * 1024
+
+
+class DocumentTooLargeError(ValueError):
+    """A document is bigger than the conversion path will allocate for it.
+
+    A ValueError rather than an OSError: the file was readable, so this is a
+    refusal about its size and not a failed read, and the message names the
+    limit rather than an errno.
+    """
+
+
+def _read_text_bounded(source: Path) -> str:
+    """Read a whole text document, refusing one past `DOCUMENT_MAX_BYTES`.
+
+    One bounded read, not `read_text()`: `read_text()` allocates the whole file
+    before the caller gets a chance to look at its size. Reading `cap + 1`
+    bytes is what tells the two cases apart - a shorter result is the whole
+    file, anything longer is the refusal (the same test `window.py` makes on a
+    preview).
+
+    Decoding goes through a text wrapper so a normal-size file comes back
+    exactly as `read_text` would have given it: the BOM dropped, undecodable
+    bytes replaced, and universal newlines - a `.txt` written by a Windows
+    editor is CRLF and the Markdown output is not.
+    """
+    cap = DOCUMENT_MAX_BYTES
+    with source.open("rb") as handle:
+        data = handle.read(cap + 1)
+    if len(data) > cap:
+        raise DocumentTooLargeError(f"document is larger than {cap} bytes")
+    with io.TextIOWrapper(
+        io.BytesIO(data), encoding="utf-8-sig", errors="replace"
+    ) as text:
+        return text.read()
+
+
+def _check_docx_expansion(source: Path) -> None:
+    """Refuse a DOCX whose parts would expand past the decompression cap.
+
+    `mammoth.convert_to_html` hands the open file straight to `zipfile`,
+    inflates each OOXML part and parses it into a full `xml.dom.minidom` tree
+    (`mammoth/docx/xmlparser.py`), so a few-KB archive that describes gigabytes
+    of parts is an allocation the author chose and the app pays for.
+
+    The sum of the archive's *declared* `file_size`s is the number to bound,
+    and it is a bound rather than a hint: CPython's `zipfile` truncates every
+    member at exactly that count (`ZipExtFile._read1` slices `data[:self._left]`
+    with `_left` seeded from `file_size`), so no part can inflate past what the
+    central directory promises. A part that overstates its size is refused here
+    before anything is inflated; one that understates it comes back short and
+    fails zipfile's CRC check instead of exhausting memory.
+    """
+    cap = DOCUMENT_MAX_BYTES
+    with zipfile.ZipFile(source) as archive:
+        declared = sum(info.file_size for info in archive.infolist())
+    if declared > cap:
+        raise DocumentTooLargeError(
+            f"the archive expands to more than {cap} bytes"
+        )
+
+
 def html_to_markdown(source: Path) -> str:
     """Reconstruct Markdown from an HTML document, pipe tables included.
 
     Only the body is read - a ``<head>`` carries the document title and the
     stylesheet, neither of which is content a reader wrote.
     """
-    return _html_to_markdown(
-        source.read_text(encoding="utf-8-sig", errors="replace")
-    )
+    return _html_to_markdown(_read_text_bounded(source))
 
 
 def docx_to_markdown(source: Path) -> str:
@@ -106,9 +175,13 @@ def docx_to_markdown(source: Path) -> str:
     already exists does the rest, so DOCX and HTML share one Markdown pipeline.
     mammoth carries no native code: the 10.14 MB python-docx + lxml route is
     what a *writer* (``md -> docx``) would cost, not a reader.
+
+    The archive is measured before it is parsed, because how much it expands is
+    its author's choice and mammoth turns all of it into a DOM tree.
     """
     import mammoth
 
+    _check_docx_expansion(source)
     with source.open("rb") as handle:
         result = mammoth.convert_to_html(handle)
     return _html_to_markdown(result.value)
@@ -554,6 +627,28 @@ _HYPHENS = ("-", "‐", "‑")
 # h4-h6 are indistinguishable from body by size alone and are not recovered.
 _HEADING_RATIOS = ((1.8, 1), (1.35, 2), (1.12, 3))
 
+# Smallest font, relative to the body text, that may set the nesting unit - the
+# indent of the first list level that every deeper one is measured in.
+#
+# A line qualifies as indented on 1.2em of *its own* size, so a run drawn in a
+# sub-point font at a sub-point indent clears that bar trivially. That line then
+# becomes the divisor for every other item on the page, and one body-sized line
+# indented 100pt comes back as `"\t" * (depth - 1)` for a depth the document's
+# author picked - a string length, and so an allocation, chosen by the file.
+#
+# Half the body size is the floor because a real list's own text is set at body
+# size: anything below half of it is small print, whose indent the item rule
+# already reads as evidence too weak to order the page (see the caption case
+# below). Both existing small-print fixtures sit exactly on the boundary and
+# keep working, because a body-sized unit outranks them anyway.
+_MIN_UNIT_SIZE_RATIO = 0.5
+
+# Deepest nesting a page is read as. Eight levels is deeper than any document
+# that renders usably as tab-indented Markdown, and the depth is a ratio of two
+# measured numbers - so this is what keeps `"\t" * (depth - 1)` bounded whatever
+# geometry the page declares, including a page whose body text is itself tiny.
+_MAX_LIST_DEPTH = 8
+
 
 @dataclass(frozen=True)
 class _Run:
@@ -623,6 +718,7 @@ def _page_to_markdown(page: object) -> str:
         for line in visible
         if not line[2]
         and line[1] > 0
+        and line[1] >= body * _MIN_UNIT_SIZE_RATIO
         and not _heading_level(line[1], body)
         and not _list_marker(line[0])
         and line[5] - margin >= line[1] * 1.2
@@ -691,6 +787,7 @@ def _page_to_markdown(page: object) -> str:
             indent = left - margin
             if indent >= max(size * 1.2, item_indent):
                 depth = max(1, int(round(indent / first_level))) if first_level else 1
+                depth = min(depth, _MAX_LIST_DEPTH)
                 marker = "\t" * (depth - 1) + f"- {text}"
         if marker:
             flush_paragraph()

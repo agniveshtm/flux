@@ -29,6 +29,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -654,3 +655,96 @@ def test_the_css_job_installs_the_locked_tailwind_tree() -> None:
     assert "node_modules" in (REPO_ROOT / ".gitignore").read_text(encoding="utf-8"), (
         "node_modules is not ignored, so a local CSS build risks committing it"
     )
+
+
+# --- reproducible builds and token hygiene (issue #72) ------------------------
+
+
+def test_every_uv_sync_honours_the_lockfile() -> None:
+    """`uv sync` re-resolves whenever pyproject.toml and uv.lock disagree.
+
+    Without --locked, a branch that edits a bound in pyproject.toml and never
+    regenerates uv.lock stays green, and the release job resolves fresh
+    versions inside the runner - so the installer can ship wheels whose hashes
+    the committed pins never named. Every workflow that runs `uv sync` is
+    scanned, the Pages build included: it imports the converter registry, so it
+    installs the project too.
+    """
+    for name in ("release.yml", "test.yml", "pages.yml"):
+        code = _workflow_code(name)
+        syncs = [line for line in code.splitlines() if "uv sync" in line]
+        assert syncs, f"{name}: the uv sync scan found nothing to check"
+        for line in syncs:
+            assert "--locked" in line, (
+                f"{name}: `{line.strip()}` re-resolves inside the runner; "
+                "every uv sync must pass --locked"
+            )
+
+
+def test_the_build_backend_is_pinned_to_an_exact_version() -> None:
+    """The PEP 517 backend compiles the wheel the installer ships.
+
+    `uv_build>=0.14.0,<0.15.0` was a range and uv.lock carries no uv-build
+    entry, so nothing fixed which compiler version ran. An exact `==` pin is
+    what uv honours: it uses its bundled backend when the running uv matches
+    and downloads this pinned wheel otherwise, so the version is fixed either
+    way.
+    """
+    config = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    build = config["build-system"]
+    assert build["build-backend"] == "uv_build"
+
+    requirements = build["requires"]
+    backend = [r for r in requirements if re.match(r"uv[-_]build(\W|$)", r)]
+    assert len(backend) == 1, (
+        f"expected exactly one uv_build build requirement, got {requirements}"
+    )
+    assert re.fullmatch(r"uv[-_]build==[0-9]+(?:\.[0-9]+)*", backend[0]), (
+        f"build-system.requires {backend[0]!r} is not an exact `uv_build==X.Y.Z` "
+        "pin; a range leaves the compiler that builds the shipped wheel unfixed"
+    )
+
+
+def _checkout_steps(text: str) -> list[str]:
+    """Every actions/checkout step in a workflow, as its raw YAML block.
+
+    A step's block runs from its `- uses:` line to the next line indented no
+    further than that `- uses:`, so a `with:` under the checkout is inside the
+    block and the following step's keys are not.
+    """
+    blocks: list[str] = []
+    lines = text.splitlines()
+    for index, line in enumerate(lines):
+        if "uses: actions/checkout@" not in line:
+            continue
+        indent = len(line) - len(line.lstrip())
+        block = [line]
+        for following in lines[index + 1 :]:
+            if following.strip() and len(following) - len(following.lstrip()) <= indent:
+                break
+            block.append(following)
+        blocks.append("\n".join(block))
+    return blocks
+
+
+def test_the_release_checkouts_do_not_persist_the_token() -> None:
+    """actions/checkout leaves the job token in .git/config by default.
+
+    In build-exe, which holds contents: write, that is the publishing
+    credential: uv sync, PyInstaller, the ffmpeg download and the Inno Setup
+    install all run after the checkout, each able to read it off disk. Nothing
+    in the release workflow needs git auth afterwards - the ancestry guard's
+    fetch reaches the public repository anonymously.
+    """
+    text = _workflow("release.yml")
+    steps = _checkout_steps(text)
+    assert len(steps) >= 2, (
+        f"expected one checkout per release job, found {len(steps)}"
+    )
+    for step in steps:
+        assert re.search(r"^\s+persist-credentials:\s*false\s*$", step, re.M), (
+            "a release.yml checkout keeps the job token in .git/config:\n" + step
+        )
+
+    build_steps = _checkout_steps(text[text.index("\n  build-exe:") :])
+    assert build_steps, "the build-exe job has no checkout step to check"

@@ -14,13 +14,17 @@ from __future__ import annotations
 
 import base64
 import io
+import json
 import subprocess
 import sys
+import time
+import urllib.parse
 from pathlib import Path
 from typing import Any
 
 import pytest
 from PIL import Image
+from webview import dom as webview_dom
 
 from flux import window as window_module
 from flux.window import FluxAPI
@@ -41,6 +45,22 @@ def _completed(
 @pytest.fixture
 def api() -> FluxAPI:
     return FluxAPI()
+
+
+@pytest.fixture(autouse=True)
+def _clean_drop_queue() -> Any:
+    """Give every test an empty pywebview drop queue.
+
+    _dnd_state is process-global module state: a path one test queued would
+    still be queued for the next (and the ledger the listener installs there
+    remembers it), so the queue is swapped for a fresh one and put back.
+    """
+    original = webview_dom._dnd_state["paths"]
+    webview_dom._dnd_state["paths"] = []
+    try:
+        yield
+    finally:
+        webview_dom._dnd_state["paths"] = original
 
 
 def _write(path: Path, image: Image.Image) -> Path:
@@ -111,30 +131,89 @@ def _select(api: FluxAPI, *paths: Path | str) -> None:
     assert "paths" in result, result
 
 
-def _drop(api: FluxAPI, *paths: Path | str) -> _StubWindow:
-    """Deliver a drop through the real listener, in pywebview's event shape.
-
-    Dropped rows are created without paths and only become previewable once
-    Python pushes the real ones back (flux-dropped-paths), so the delivery
-    itself is what has to admit them.
-    """
+def _attach(api: FluxAPI) -> _StubWindow:
+    """A stub window with the drop listener registered on it."""
     window = _StubWindow()
     api._window = window
     api.attach_drop_listener(window)
     assert window.drop_handlers, "attach_drop_listener registered nothing"
-    window.drop_handlers[0].callback(
-        {
-            "dataTransfer": {
-                "files": [
-                    {
-                        "name": Path(path).name,
-                        "pywebviewFullPath": str(path),
-                        "size": Path(path).stat().st_size,
-                    }
-                    for path in paths
-                ]
-            }
-        }
+    return window
+
+
+def _deliver(window: _StubWindow, files: list[dict[str, Any]]) -> None:
+    """Hand `files` to the registered drop handler as pywebview would."""
+    window.drop_handlers[0].callback({"dataTransfer": {"files": files}})
+
+
+def _bridge_drop_event(files: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Apply webview/util.py's js_bridge_call drop branch to `files`.
+
+    That branch matches each file's name against the queued drops, stamps the
+    queued path into pywebviewFullPath and removes the matched entry - and
+    `continue`s past an unmatched file, leaving whatever pywebviewFullPath the
+    page put there. Reproduced so the tests drive the listener with the event
+    the real bridge would hand it.
+    """
+    for file in files:
+        matched = [
+            queued
+            for queued in webview_dom._dnd_state["paths"]
+            if urllib.parse.unquote(queued[0]) == file["name"]
+        ]
+        if matched:
+            file["pywebviewFullPath"] = urllib.parse.unquote(matched[0][1])
+            webview_dom._dnd_state["paths"].remove(matched[0])
+    return files
+
+
+def _drop(api: FluxAPI, *paths: Path | str) -> _StubWindow:
+    """Deliver a genuine drop through the real listener, in pywebview's shape.
+
+    Dropped rows are created without paths and only become previewable once
+    Python pushes the real ones back (flux-dropped-paths), so the delivery
+    itself is what has to admit them. A real drop reaches Python in two steps -
+    the platform appends (basename, fullpath) to pywebview's drop queue
+    (webview/platforms/edgechromium.py, FilesDropped), then webview/util.py
+    stamps the queued path onto the page's file entries - and both are
+    reproduced here, because the listener admits a path only if the platform
+    queued it.
+    """
+    window = _attach(api)
+    webview_dom._dnd_state["paths"] += [(Path(path).name, str(path)) for path in paths]
+    files = _bridge_drop_event(
+        [
+            {"name": Path(path).name, "size": Path(path).stat().st_size}
+            for path in paths
+        ]
+    )
+    # A helper that produced unstamped entries would be exercising the forge
+    # path instead of a real drop.
+    assert all("pywebviewFullPath" in file for file in files), files
+    _deliver(window, files)
+    return window
+
+
+def _forge_drop(api: FluxAPI, *paths: Path | str) -> _StubWindow:
+    """Fire the handler with a drop event the page composed itself.
+
+    Page script can post pywebviewEventHandler with type 'drop' and any file
+    entries it likes; pywebview stamps pywebviewFullPath only for a name that
+    matches a queued drop, so with nothing queued the path the page wrote is
+    what reaches the listener.
+    """
+    window = _attach(api)
+    _deliver(
+        window,
+        _bridge_drop_event(
+            [
+                {
+                    "name": Path(path).name,
+                    "pywebviewFullPath": str(path),
+                    "size": Path(path).stat().st_size,
+                }
+                for path in paths
+            ]
+        ),
     )
     return window
 
@@ -351,6 +430,67 @@ def test_unknown_suffix_is_not_previewable(tmp_path: Path, api: FluxAPI) -> None
     assert "dataUrl" not in result
     assert result.get("code") == "VALIDATION_ERROR"
 
+
+def test_video_preview_refuses_an_unselected_path_on_its_own(
+    tmp_path: Path, api: FluxAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The selection gate has to live in _video_preview, not only on its caller.
+
+    pywebview resolves an unknown bridge function with a getattr chain over the
+    js_api object (webview/util.py js_bridge_call), so this method used to be
+    callable straight off the bridge as `_video_preview` - with the selection
+    check left behind on getFilePreview, and a page-chosen path went to ffmpeg
+    (issue #75). Called directly with a path the user never chose it must
+    refuse, and must do so without locating or spawning ffmpeg at all.
+    """
+    source = tmp_path / "never-chosen.mp4"
+    source.write_bytes(b"not a real video")
+
+    def forbidden_spawn(
+        *args: object, **kwargs: object
+    ) -> subprocess.CompletedProcess[bytes]:
+        raise AssertionError("ffmpeg was spawned for a path the user never chose")
+
+    located: list[int] = []
+    monkeypatch.setattr(
+        window_module, "locate_ffmpeg", lambda: located.append(1) or Path("ffmpeg")
+    )
+    monkeypatch.setattr(window_module.subprocess, "run", forbidden_spawn)
+
+    result = api._video_preview(source, FluxAPI._PREVIEW_THUMB_MAX_EDGE)
+
+    assert result.get("code") == "VALIDATION_ERROR", result
+    assert "dataUrl" not in result
+    assert located == [], "the selection gate must run before ffmpeg is even located"
+
+
+def test_video_preview_refuses_a_non_video_suffix_on_its_own(
+    tmp_path: Path, api: FluxAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The suffix allowlist is the second gate, and _video_preview owns it too.
+
+    A caller that reaches the private method with something the user did select
+    but that is not a video container (a Markdown file, a document) must be
+    refused rather than handing the path to ffmpeg.
+    """
+    source = tmp_path / "notes.txt"
+    source.write_text("not a media file")
+
+    def forbidden_spawn(
+        *args: object, **kwargs: object
+    ) -> subprocess.CompletedProcess[bytes]:
+        raise AssertionError("ffmpeg was spawned for a non-video suffix")
+
+    monkeypatch.setattr(window_module, "locate_ffmpeg", lambda: Path("ffmpeg"))
+    monkeypatch.setattr(window_module.subprocess, "run", forbidden_spawn)
+
+    _select(api, source)
+    result = api._video_preview(source, FluxAPI._PREVIEW_THUMB_MAX_EDGE)
+
+    assert result.get("code") == "VALIDATION_ERROR", result
+    assert "dataUrl" not in result
+
+
 def test_documents_and_audio_answer_with_an_icon_not_an_error(
     tmp_path: Path, api: FluxAPI
 ) -> None:
@@ -433,6 +573,110 @@ def test_dropped_path_is_previewable_after_delivery(
     assert any("flux-dropped-paths" in script for script in window.scripts), window.scripts
 
 
+def test_a_forged_drop_path_is_neither_admitted_nor_announced(
+    tmp_path: Path, api: FluxAPI
+) -> None:
+    """The path in a drop event is page input, not evidence (issue #74).
+
+    Page script can post pywebviewEventHandler with type 'drop' and its own
+    file entries, and pywebview stamps pywebviewFullPath only for a name that
+    matches a queued drop - an unmatched entry keeps the path the page wrote
+    (webview/util.py js_bridge_call). Trusting that path made every local image
+    and video readable through getFilePreview, so a path the platform never
+    queued must neither join the session selection nor reach the page.
+    """
+    forged = _write(tmp_path / "forged.png", Image.new("RGB", (64, 64), (7, 8, 9)))
+
+    window = _forge_drop(api, forged)
+
+    assert window.scripts == [], window.scripts
+    result = api.getFilePreview(str(forged))
+    assert result.get("code") == "VALIDATION_ERROR", result
+    assert "dataUrl" not in result and "icon" not in result
+
+
+def test_only_the_platform_queued_file_of_a_drop_is_admitted(
+    tmp_path: Path, api: FluxAPI
+) -> None:
+    # A forged entry can ride along in a genuine drop event, where it would be
+    # harder to spot than a wholly synthetic one. Only the file the platform
+    # queued may be admitted and announced.
+    genuine = _write(tmp_path / "genuine.png", Image.new("RGB", (64, 64), (1, 60, 1)))
+    forged = _write(tmp_path / "forged.png", Image.new("RGB", (64, 64), (60, 1, 1)))
+
+    window = _attach(api)
+    webview_dom._dnd_state["paths"] += [(genuine.name, str(genuine))]
+    _deliver(
+        window,
+        _bridge_drop_event(
+            [
+                {"name": genuine.name, "size": genuine.stat().st_size},
+                {
+                    "name": forged.name,
+                    "pywebviewFullPath": str(forged),
+                    "size": forged.stat().st_size,
+                },
+            ]
+        ),
+    )
+
+    assert api.getFilePreview(str(genuine))["dataUrl"].startswith("data:image/")
+    assert api.getFilePreview(str(forged)).get("code") == "VALIDATION_ERROR"
+    announced = [script for script in window.scripts if "flux-dropped-paths" in script]
+    assert len(announced) == 1, window.scripts
+    assert json.dumps(str(genuine)) in announced[0], announced[0]
+    assert json.dumps(str(forged)) not in announced[0], announced[0]
+    assert json.dumps(forged.name) not in announced[0], announced[0]
+
+
+def test_a_drop_path_is_admitted_only_once(tmp_path: Path, api: FluxAPI) -> None:
+    # One OS drop is delivered once, so a later event naming the same file is a
+    # replay rather than a second drop: the queued path is consumed by the
+    # delivery that admitted it.
+    source = _write(tmp_path / "once.png", Image.new("RGB", (64, 64), (5, 5, 50)))
+
+    window = _drop(api, source)
+    _deliver(
+        window,
+        [
+            {
+                "name": source.name,
+                "pywebviewFullPath": str(source),
+                "size": source.stat().st_size,
+            }
+        ],
+    )
+
+    announced = [script for script in window.scripts if "flux-dropped-paths" in script]
+    assert len(announced) == 1, window.scripts
+
+
+def test_drop_admission_fails_closed_without_the_platform_queue(
+    tmp_path: Path, api: FluxAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A pywebview whose drop queue is not where this expects it (a future
+    # release moving it) leaves nothing to verify provenance against. The
+    # listener then admits nothing - the rows still arrive name-only - instead
+    # of falling back to trusting the event payload.
+    source = _write(tmp_path / "unverifiable.png", Image.new("RGB", (64, 64), (3, 3, 3)))
+    monkeypatch.setattr(webview_dom, "_dnd_state", {})
+
+    window = _attach(api)
+    _deliver(
+        window,
+        [
+            {
+                "name": source.name,
+                "pywebviewFullPath": str(source),
+                "size": source.stat().st_size,
+            }
+        ],
+    )
+
+    assert window.scripts == [], window.scripts
+    assert api.getFilePreview(str(source)).get("code") == "VALIDATION_ERROR"
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="only Windows paths fold case")
 def test_selection_match_ignores_windows_case(tmp_path: Path, api: FluxAPI) -> None:
     # The page echoes back the path Python gave it, but Windows paths are
@@ -510,3 +754,283 @@ def test_the_selection_recorder_is_not_an_attribute_of_the_bridge(
             f"{name} is reachable as an attribute of the bridge object; "
             "pywebview's js_bridge_call getattr() fallback would expose it"
         )
+
+
+# --- remote and device paths are refused before any probe (issue #76) --------
+#
+# setOutputDir, openOutputDir, convert and the preview bridge all probed a
+# page-supplied string with is_dir()/is_file() and answered only existence,
+# which made them a filesystem oracle for any directory the account can read -
+# and openOutputDir then handed the path to the OS to open. On Windows a UNC
+# value is worse than an oracle: the probe opens an SMB session to the host it
+# names and answers the challenge, which hands an attacker-run SMB server the
+# logged-in user's NetNTLMv2 response to relay or crack offline.
+#
+# These tests assert the refusal happens *before* the probe, by making the
+# probe itself fail the test: on Linux Path("\\\\host\\share").is_dir() is just a
+# relative directory name rather than a UNC reference, so asserting only the
+# error code would pass there without proving anything about Windows.
+
+
+@pytest.fixture
+def settings_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Point the durable settings file at a temp dir, and hand back its path.
+
+    The same pair of roots tests/test_settings.py redirects: the platform picks
+    between them, and faking sys.platform instead would take the Windows branch
+    of everything else the bridge touches (shutil.which inside the ffmpeg
+    probe). Without this, setOutputDir would write the real per-user settings.
+    """
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    return FluxAPI._settings_path()
+
+
+def _forbid_filesystem_probes(monkeypatch: pytest.MonkeyPatch, *methods: str) -> None:
+    """Make the named ``Path`` predicates raise if anything calls them."""
+
+    for name in methods:
+        def refuse(self: Path, _name: str = name) -> bool:
+            raise AssertionError(f"probed a page-supplied path with Path.{_name}")
+
+        monkeypatch.setattr(Path, name, refuse)
+
+
+def test_set_output_dir_refuses_a_unc_path_before_probing(
+    tmp_path: Path,
+    settings_file: Path,
+    api: FluxAPI,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    folder = tmp_path / "converted"
+    folder.mkdir()
+    assert api.setOutputDir(str(folder)) == {"ok": True, "outputDir": str(folder)}
+
+    _forbid_filesystem_probes(monkeypatch, "is_dir", "is_file")
+
+    for value in ("\\\\host\\share\\x", "//host/share/x"):
+        result = api.setOutputDir(value)
+
+        assert result.get("code") == "VALIDATION_ERROR", result
+        assert "local" in result.get("message", "").lower(), result
+        assert result.get("details", {}).get("path") == value
+
+    # Nothing was refused into storage, and the folder chosen above is still
+    # the configured one.
+    assert json.loads(settings_file.read_text(encoding="utf-8")) == {
+        "outputDir": str(folder)
+    }
+
+
+def test_open_output_dir_refuses_a_unc_path_before_opening(
+    api: FluxAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _forbid_filesystem_probes(monkeypatch, "is_dir", "is_file")
+
+    opened: list[object] = []
+
+    def forbidden_open(*args: object, **kwargs: object) -> None:
+        opened.append(args)
+        raise AssertionError("a remote path was handed to the OS to open")
+
+    # os.startfile only exists on Windows; raising=False keeps the same test
+    # valid on the platforms that open through subprocess instead.
+    monkeypatch.setattr(window_module.os, "startfile", forbidden_open, raising=False)
+    monkeypatch.setattr(window_module.subprocess, "run", forbidden_open)
+
+    for value in ("\\\\host\\share\\x", "//host/share/x"):
+        result = api.openOutputDir(value)
+
+        assert result.get("code") == "VALIDATION_ERROR", result
+        assert "local" in result.get("message", "").lower(), result
+        assert result.get("details", {}).get("path") == value
+
+    # The dict form the bridge is also called with is the same refusal.
+    dict_form = api.openOutputDir({"path": "\\\\host\\share"})
+    assert dict_form.get("code") == "VALIDATION_ERROR", dict_form
+    assert opened == []
+
+
+def test_convert_refuses_a_unc_output_dir_before_probing(
+    tmp_path: Path, api: FluxAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "photo.png"
+    source.write_bytes(b"not really a png")
+
+    _forbid_filesystem_probes(monkeypatch, "is_dir", "is_file")
+
+    for value in ("\\\\host\\share\\out", "//host/share/out"):
+        result = api.convert(
+            files=[{"path": str(source)}],
+            targetFormat="jpg",
+            options={"outputDir": value},
+        )
+
+        assert result.get("code") == "VALIDATION_ERROR", result
+        assert "jobId" not in result, result
+        assert "local" in result.get("message", "").lower(), result
+        assert result.get("details", {}).get("outputDir") == value
+
+    # Refused in the entry method, so no job was queued for the worker thread
+    # to probe from.
+    assert api._jobs == {}
+
+
+def test_convert_refuses_a_unc_input_path_before_probing(
+    tmp_path: Path, api: FluxAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = tmp_path / "out"
+    folder.mkdir()
+
+    # Only the input probe is forbidden here: the local output folder above is
+    # legitimately probed by the same call.
+    _forbid_filesystem_probes(monkeypatch, "is_file")
+
+    remote = "\\\\host\\share\\secret.png"
+    result = api.convert(
+        files=[{"path": str(tmp_path / "photo.png")}, {"path": remote}],
+        targetFormat="jpg",
+        options={"outputDir": str(folder)},
+    )
+
+    assert result.get("code") == "VALIDATION_ERROR", result
+    assert "jobId" not in result, result
+    assert "local" in result.get("message", "").lower(), result
+    assert result.get("details", {}).get("path") == remote
+    assert api._jobs == {}
+
+
+def test_preview_refuses_a_unc_path_before_probing(
+    api: FluxAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _forbid_filesystem_probes(monkeypatch, "is_file", "is_dir")
+
+    for value in ("\\\\host\\share\\x.png", "//host/share/x.png"):
+        result = api.getFilePreview(value)
+
+        assert result.get("code") == "VALIDATION_ERROR", result
+        assert "dataUrl" not in result and "icon" not in result
+        assert result.get("details", {}).get("path") == value
+        # The refusal is this guard's rather than the (also present) session
+        # selection gate's - which is what proves the guard is what refused.
+        assert "local" in result.get("message", "").lower(), result
+
+
+def test_video_preview_refuses_a_unc_path_on_its_own(
+    api: FluxAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """_video_preview is reachable straight off the bridge, so it owns the guard.
+
+    pywebview resolves an unknown bridge function with a getattr chain over the
+    js_api object (webview/util.py js_bridge_call), so a page can call this
+    method directly (issue #75). A remote path must be refused here too, and
+    before ffmpeg is located or spawned.
+    """
+    located: list[int] = []
+
+    def forbidden_spawn(
+        *args: object, **kwargs: object
+    ) -> subprocess.CompletedProcess[bytes]:
+        raise AssertionError("ffmpeg was spawned for a remote path")
+
+    monkeypatch.setattr(
+        window_module, "locate_ffmpeg", lambda: located.append(1) or Path("ffmpeg")
+    )
+    monkeypatch.setattr(window_module.subprocess, "run", forbidden_spawn)
+
+    for value in ("\\\\host\\share\\x.mp4", "//host/share/x.mp4"):
+        result = api._video_preview(Path(value), FluxAPI._PREVIEW_THUMB_MAX_EDGE)
+
+        assert result.get("code") == "VALIDATION_ERROR", result
+        assert "local" in result.get("message", "").lower(), result
+
+    assert located == [], "the guard must run before ffmpeg is even located"
+
+
+@pytest.mark.parametrize(
+    ("value", "refused"),
+    [
+        # UNC in either separator spelling, and the mixed ones Windows also
+        # resolves through the same redirector.
+        ("\\\\host\\share\\x", True),
+        ("//host/share/x", True),
+        ("\\/host/share", True),
+        ("/\\host/share", True),
+        # The device namespaces are made of the same leading pair.
+        ("\\\\?\\C:\\out", True),
+        ("\\\\.\\NUL", True),
+        # Drive-relative: resolves against a per-drive working directory
+        # neither the user nor the app can name.
+        ("C:out", True),
+        ("C:", True),
+        # A device name in a segment opens the device, extension or not.
+        ("C:\\out\\NUL", True),
+        ("C:\\out\\nul.txt", True),
+        ("C:/out/COM1", True),
+        # Leading whitespace is stripped before the test rather than hiding it.
+        ("  \\\\host\\share  ", True),
+        # Local forms keep working, including the POSIX absolute spelling
+        # every Linux test path has.
+        ("C:\\Users\\me\\out", False),
+        ("/tmp/flux", False),
+        ("converted", False),
+        ("~/out", False),
+        ("..\\out", False),
+        # Root-relative on the current drive: local, and the same directory is
+        # reachable as C:\Windows anyway.
+        ("\\Windows", False),
+        ("", False),
+    ],
+)
+def test_the_remote_path_predicate(value: str, refused: bool) -> None:
+    assert window_module._is_unc_or_device_path(value) is refused
+
+
+def test_local_paths_still_pass_the_remote_path_guard(
+    tmp_path: Path,
+    settings_file: Path,
+    api: FluxAPI,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A real session's paths must be untouched by the guard (issue #76).
+
+    On Linux every one of them starts with a single "/" - a root, not a UNC
+    reference - so this is the case a separator-counting mistake would break.
+    """
+    folder = tmp_path / "out"
+    folder.mkdir()
+    source = _write(tmp_path / "local.png", Image.new("RGB", (64, 64), (4, 8, 12)))
+
+    assert window_module._is_unc_or_device_path(str(folder)) is False
+
+    assert api.setOutputDir(str(folder)) == {"ok": True, "outputDir": str(folder)}
+
+    opened: list[object] = []
+    monkeypatch.setattr(
+        window_module.os, "startfile", lambda path: opened.append(path), raising=False
+    )
+    monkeypatch.setattr(
+        window_module.subprocess, "run", lambda args, **kwargs: opened.append(args)
+    )
+    assert api.openOutputDir(str(folder)) == {"opened": True}
+    assert len(opened) == 1, opened
+
+    _select(api, source)
+    assert api.getFilePreview(str(source))["dataUrl"].startswith("data:image/")
+
+    job = api.convert(
+        files=[{"path": str(source)}],
+        targetFormat="jpg",
+        options={"outputDir": str(folder)},
+    )
+    assert "jobId" in job, job
+
+    deadline = time.monotonic() + 30
+    progress: dict[str, Any] = {}
+    while time.monotonic() < deadline:
+        progress = api.getProgress(job["jobId"])
+        if progress.get("status") in {"complete", "error"}:
+            break
+        time.sleep(0.05)
+    assert progress.get("status") == "complete", progress
+

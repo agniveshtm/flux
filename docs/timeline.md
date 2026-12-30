@@ -532,4 +532,14 @@ through as literals. Tested in Git Bash - curl receives exactly two arguments.
 
 - Tests 422 → 430 (updater: private staging dir, planted old path ignored, planted `.part` and final name refused, digest remembered and cleared on refusal, unexpected failure still cleans up, a truncated read mapped to a network error; install: a swapped installer and an unverified download refused at launch), all green; the new guards falsified one at a time.
 
+## 2026-12-28 (The audit tail: bounded parses, a public bridge, local paths only — issues #69, #70, #72, #74, #75, #76)
+
+- **The converters bound what a file asks them to allocate.** `_PDF_MAX_PAGES` (200) and `_PDF_MAX_TOTAL_PIXELS` cap PDF page rasterisation; still images are refused from the header above `_IMAGE_MAX_PIXELS` (40 Mpx) before `load()`; `DOCUMENT_MAX_BYTES` (256 MB) bounds whole-file reads and the sum of a DOCX archive's declared `file_size`s before mammoth parses it; PDF list nesting is clamped to `_MAX_LIST_DEPTH` (8) with sub-half-body sizes ignored as the indent unit (#69, #70).
+
+- **The release build honours its lockfile and stops leaving the token around.** Every `uv sync` is `--locked`, `uv_build` is pinned to `==0.14.0` instead of a range, and the release checkouts set `persist-credentials: false` (#72).
+
+- **The bridge exposes only public methods, and page-supplied paths stay local.** `create_window()` passes no `js_api` and registers an explicit allowlist through `window.expose()`; `_video_preview` re-checks selection and suffix; drops are admitted only for paths the platform queued (a recording list on pywebview's drop queue); UNC/device paths are refused lexically before any filesystem probe in `setOutputDir`, `openOutputDir`, `convert`, `getFilePreview` and `_video_preview` (#74, #75, #76).
+
+- Tests 430 → 482 across the six issues (image caps, DOCX/PDF bounds, workflow locks and credential pins, drop provenance, bridge allowlist incl. a real `js_bridge_call` resolution, UNC/device refusal with probe-forbidding assertions), all green; each new guard falsified one at a time.
+
 

@@ -26,6 +26,7 @@ from pdf_fixture import write_pdf
 import flux.services.image_converter as image_converter_module
 from flux.services.image_converter import (
     _ANIMATED_GIF_MAX_FRAMES,
+    _IMAGE_MAX_PIXELS,
     _PDF_RENDER_MAX_EDGE,
     OUTPUT_FORMATS,
     PillowImageConverter,
@@ -465,6 +466,59 @@ def test_an_animation_over_the_pixel_ceiling_is_refused(
     assert [path.name for path in tmp_path.iterdir()] == ["big.gif"]
 
 
+def test_a_still_over_the_pixel_ceiling_is_refused_before_decoding(
+    tmp_path: Path, converter: PillowImageConverter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A still's decoded size is a claim in its header, so it is bounded too.
+
+    Image.open() parses only the header; load() is where the declared width and
+    height become an allocation. Pillow's own MAX_IMAGE_PIXELS is a
+    decompression-bomb alarm at 89 Mpx rather than a cap on ordinary decode
+    work, so the converter checks the header against its own ceiling before
+    loading - the same idea as the preview bridge's _PREVIEW_MAX_PIXELS. The
+    ceiling is monkeypatched down to stand in for a source that large, since
+    writing such an image is the allocation under test.
+    """
+    monkeypatch.setattr(image_converter_module, "_IMAGE_MAX_PIXELS", 1000)
+    source = _write(tmp_path / "big.png", Image.new("RGB", (64, 64), (10, 20, 30)))
+
+    result = converter.convert(
+        [str(source)], str(tmp_path), "png", {}, lambda a, b: None, Event()
+    )
+
+    assert not result.outputs
+    assert result.errors and "pixels" in result.errors[0], result.errors
+    assert "big.png" in result.errors[0]
+    # Nothing is left behind, not even the 0-byte name the batch reserves first.
+    assert [path.name for path in tmp_path.iterdir()] == ["big.png"]
+
+
+def test_a_still_at_the_pixel_ceiling_still_converts(
+    tmp_path: Path, converter: PillowImageConverter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The ceiling is a maximum, not a threshold below it."""
+    monkeypatch.setattr(image_converter_module, "_IMAGE_MAX_PIXELS", 64 * 64)
+    source = _write(tmp_path / "exact.png", Image.new("RGB", (64, 64), (10, 20, 30)))
+
+    output = _convert(converter, source, tmp_path, "png")
+
+    with Image.open(output) as image:
+        assert image.size == (64, 64)
+
+
+def test_the_still_pixel_ceiling_sits_below_pillows_bomb_guard() -> None:
+    """The converter's ceiling has to trip first, or the refusal is Pillow's.
+
+    MAX_IMAGE_PIXELS (89 Mpx, a warning until 179 Mpx) only alarms on
+    decompression bombs and lets a merely enormous photo decode in full, which
+    is why the converter carries its own lower ceiling - and it must stay lower
+    for the per-file error the user sees to be the converter's own.
+    """
+    limit = Image.MAX_IMAGE_PIXELS
+    assert limit is not None
+    assert _IMAGE_MAX_PIXELS < limit
+
+
 # --- AVIF -------------------------------------------------------------------
 
 requires_avif = pytest.mark.skipif(
@@ -879,3 +933,91 @@ def test_an_oversized_page_is_clamped_instead_of_allocated(
             f"page rendered at {image.size}, above the {_PDF_RENDER_MAX_EDGE}px cap"
         )
         assert max(image.size) > 1000, "the clamp must not shrink a page to nothing"
+
+
+def test_a_pdf_over_the_page_ceiling_is_refused(
+    tmp_path: Path, converter: PillowImageConverter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The page count is the file's number, so it is bounded like gif frames.
+
+    Every page is its own bitmap and its own output file, so a short, cheap
+    PDF claiming thousands of empty pages renders and writes for hours with
+    nothing stopping it but Cancel. Over the ceiling that one file fails with an
+    explicit error and keeps none of its pages. The ceiling is monkeypatched
+    down rather than building a 200-page fixture, since the count the guard
+    reads is the document's own len() either way.
+    """
+    monkeypatch.setattr(image_converter_module, "_PDF_MAX_PAGES", 2)
+    source = write_pdf(
+        tmp_path / "many.pdf",
+        pages=[
+            [("One", 20, 72, 760)],
+            [("Two", 20, 72, 760)],
+            [("Three", 20, 72, 760)],
+        ],
+    )
+
+    result = converter.convert(
+        [str(source)], str(tmp_path), "png", {}, lambda a, b: None, Event()
+    )
+
+    assert not result.outputs
+    assert result.errors and "many.pdf" in result.errors[0], result.errors
+    assert "3 pages" in result.errors[0], result.errors
+    assert [path.name for path in tmp_path.iterdir()] == ["many.pdf"]
+
+
+def test_a_pdf_at_the_page_ceiling_renders_every_page(
+    tmp_path: Path, converter: PillowImageConverter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A document exactly at the cap is admitted in full - the cap is not off by one."""
+    monkeypatch.setattr(image_converter_module, "_PDF_MAX_PAGES", 3)
+    source = write_pdf(
+        tmp_path / "three.pdf",
+        pages=[
+            [("One", 20, 72, 760)],
+            [("Two", 20, 72, 760)],
+            [("Three", 20, 72, 760)],
+        ],
+    )
+
+    result = converter.convert(
+        [str(source)], str(tmp_path), "png", {}, lambda a, b: None, Event()
+    )
+
+    assert not result.errors, result.errors
+    assert [Path(path).name for path in result.output_paths] == [
+        "three-page-1.png",
+        "three-page-2.png",
+        "three-page-3.png",
+    ]
+
+
+def test_pdf_pages_over_the_pixel_budget_take_the_earlier_pages_back(
+    tmp_path: Path, converter: PillowImageConverter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The page count alone is not the bound: a few huge pages add up the same.
+
+    An A4 page at the render scale is ~2 Mpx of output, so the budget is
+    monkeypatched to two and a half pages' worth: pages one and two render and
+    are then discarded when page three trips the ceiling, the way any
+    mid-document failure is taken back. The running total is counted before the
+    page is rendered, so the pixels that trip it are never allocated.
+    """
+    monkeypatch.setattr(image_converter_module, "_PDF_MAX_TOTAL_PIXELS", 4_500_000)
+    source = write_pdf(
+        tmp_path / "heavy.pdf",
+        pages=[
+            [("One", 20, 72, 760)],
+            [("Two", 20, 72, 760)],
+            [("Three", 20, 72, 760)],
+        ],
+    )
+
+    result = converter.convert(
+        [str(source)], str(tmp_path), "png", {}, lambda a, b: None, Event()
+    )
+
+    assert not result.outputs
+    assert result.errors and "pixels" in result.errors[0], result.errors
+    assert [path.name for path in tmp_path.iterdir()] == ["heavy.pdf"]

@@ -313,6 +313,55 @@ def test_a_small_print_item_does_not_set_the_nesting_unit(tmp_path: Path) -> Non
     ]
 
 
+def test_a_sub_point_line_cannot_set_the_nesting_unit(tmp_path: Path) -> None:
+    """Issue #70: the nesting divisor is a measurement, and its scale was the page's.
+
+    `first_level` is the smallest indent among the lines that clear 1.2em of
+    their *own* size, so one run drawn at 0.1pt and sitting 0.9pt inside the
+    margin became the unit for the whole page - and every later item's depth
+    was then that 0.9pt measured into its own indent, which is a multiplier
+    the file's author picks on `"\\t" * (depth - 1)`. Half the body size is the
+    floor for a unit, so this line sets nothing: the caption is the remaining
+    candidate and sets the scale, and a 6pt line indented 20,000pt is read at
+    the first level instead of as deep as the ratio allows.
+    """
+    runs = [
+        ("Body text at the margin.", 10, 72, 760),
+        ("x", 0.1, 72.9, 740),
+        ("far indented caption", 6, 20000, 700),
+    ]
+    markdown = pdf_to_markdown(write_pdf(tmp_path / "subpoint.pdf", runs))
+
+    tabs = [len(line) - len(line.lstrip("\t")) for line in markdown.splitlines()]
+    assert max(tabs) == 0, markdown
+    assert markdown.splitlines()[-1] == "- far indented caption"
+
+
+def test_nesting_depth_is_capped_however_far_a_line_is_indented(
+    tmp_path: Path,
+) -> None:
+    """The depth is a ratio of two measured numbers, so the cap bounds the string.
+
+    A line indented 40 steps in is read as eight: seven tabs is the deepest
+    Markdown this recovers, and `"\\t" * (depth - 1)` can then never be longer
+    than the cap however the page is drawn.
+    """
+    runs = [
+        ("Body text for size.", 10, 72, 760),
+        ("first item", 10, 100.4, 730),
+        # Forty nesting steps at the measured 28.4pt first level.
+        ("far item", 10, 72 + 28.4 * 40, 716),
+    ]
+    markdown = pdf_to_markdown(write_pdf(tmp_path / "deep.pdf", runs))
+
+    assert markdown.splitlines() == [
+        "Body text for size.",
+        "",
+        "- first item",
+        "\t" * 7 + "- far item",
+    ]
+
+
 def test_a_style_change_inside_a_word_adds_no_space(tmp_path: Path) -> None:
     """A bold fragment in the middle of a word is one word, not three.
 
