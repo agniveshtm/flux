@@ -167,6 +167,11 @@ Example:
 flux --version     # flux 0.7.2
 ```
 
+On an installed Windows copy the setup adds `%LOCALAPPDATA%\Programs\Flux` to
+your user `PATH` (and removes it on uninstall), so a new terminal can run
+`flux --help` and `flux --version` directly; an already-open terminal needs
+reopening to pick the change up.
+
 ## Testing
 
 ```bash
@@ -207,15 +212,15 @@ CI jobs because they need a browser, which the CI runner does not install.
 platform win32 -- Python 3.12.13, pytest-9.2.0, pluggy-1.6.0
 rootdir: D:\Projects\flux
 configfile: pyproject.toml
-collected 513 items
+collected 515 items
 
 tests\test_audio_converter.py .................                          [  3%]
 tests\test_documents_converter.py ...................................... [ 10%]
-.................                                                        [ 14%]
+.................                                                        [ 13%]
 ...
 tests\test_window_jobs.py .                                              [100%]
 
-======================= 513 passed in 138.46s (0:02:18) =======================
+======================= 515 passed in 193.86s (0:03:13) =======================
 ```
 
 `node scripts/check-frontend.js` (abridged):

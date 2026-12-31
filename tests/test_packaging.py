@@ -79,6 +79,90 @@ def test_installer_declares_the_built_architecture() -> None:
     assert "ArchitecturesInstallIn64BitMode=x64compatible" in source
 
 
+_ISS_REGISTRY_FIELD = re.compile(r'(\w+):\s*(?:"([^"]*)"|([^;\r\n]*))')
+
+
+def _iss_registry_entries() -> list[dict[str, str]]:
+    """Parse [Registry] rows, keeping quoted values containing a semicolon.
+
+    `ValueData: "{olddata};{app}"` has a `;` inside the quotes, so a naive
+    split on `;` would cut the value in half.
+    """
+    source = ISS.read_text(encoding="utf-8")
+    match = re.search(r"(?ms)^\[Registry\]\s*$(.*?)(?=^\[|\Z)", source)
+    assert match, "[Registry] section not found in installer/flux.iss"
+    entries: list[dict[str, str]] = []
+    for line in match.group(1).splitlines():
+        line = line.strip()
+        if not line or line.startswith(";"):
+            continue
+        fields: dict[str, str] = {}
+        for field in _ISS_REGISTRY_FIELD.finditer(line):
+            value = field.group(2) if field.group(2) is not None else field.group(3)
+            fields[field.group(1)] = value.strip()
+        if fields:
+            entries.append(fields)
+    return entries
+
+
+def test_installer_adds_the_app_to_the_user_path() -> None:
+    """Issue #85: an installed copy exposes `flux` on PATH in a new terminal.
+
+    HKCU because the install itself is per-user (no UAC), REG_EXPAND_SZ so
+    existing %VAR% entries keep expanding, and Checks so a reinstall or silent
+    in-app update cannot append {app} twice. The empty-PATH case writes {app}
+    alone: "{olddata};{app}" would put an empty element (the current directory)
+    at the front of PATH.
+    """
+    source = ISS.read_text(encoding="utf-8")
+    assert re.search(r"^ChangesEnvironment=yes\s*$", source, re.MULTILINE), (
+        "the installer changes PATH but does not broadcast the change"
+    )
+
+    path_rows = [
+        row
+        for row in _iss_registry_entries()
+        if row.get("Subkey") == "Environment" and row.get("ValueName") == "Path"
+    ]
+    assert len(path_rows) == 2, f"expected the two PATH rows, got {path_rows}"
+    for row in path_rows:
+        assert row.get("Root") == "HKCU", "PATH must be changed per-user; HKLM needs admin"
+        assert row.get("ValueType") == "expandsz", (
+            "PATH must stay REG_EXPAND_SZ or existing %VAR% entries stop expanding"
+        )
+
+    set_rows = [row for row in path_rows if row.get("ValueData") == "{app}"]
+    add_rows = [row for row in path_rows if row.get("ValueData") == "{olddata};{app}"]
+    assert len(set_rows) == 1 and len(add_rows) == 1, path_rows
+    assert set_rows[0].get("Check") == "PathNeedsSet('{app}')"
+    assert add_rows[0].get("Check") == "PathNeedsAdd('{app}')"
+
+    code = source[source.index("[Code]"):]
+    assert "function PathNeedsSet(" in code
+    assert "function PathNeedsAdd(" in code
+    # The membership test is delimited and case-insensitive, so a prefix such
+    # as ...\Flux2 is not mistaken for ...\Flux and an update stays idempotent.
+    assert "Uppercase(Param)" in code and "Uppercase(OrigPath)" in code
+
+
+def test_installer_removes_the_path_entry_on_uninstall() -> None:
+    """Uninstall must not leave a dangling {app} entry in the user PATH."""
+    source = ISS.read_text(encoding="utf-8")
+    code = source[source.index("[Code]"):]
+
+    assert "procedure RemoveFromPath(" in code
+    assert "procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep)" in code
+    assert "CurUninstallStep = usUninstall" in code
+    assert "RemoveFromPath(ExpandConstant('{app}'))" in code
+    assert "Uppercase(Part) <> Uppercase(Entry)" in code, (
+        "PATH entries are case-insensitive on Windows"
+    )
+    assert "RegWriteExpandStringValue(HKCU, 'Environment', 'Path', NewPath)" in code
+    assert "RegDeleteValue(HKCU, 'Environment', 'Path')" in code, (
+        "removing the last entry should delete the value, not leave it empty"
+    )
+
+
 def _iss_defines() -> dict[str, str]:
     """The #define constants the .iss uses for artifact names."""
     return dict(

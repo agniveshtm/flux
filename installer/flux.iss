@@ -51,6 +51,9 @@ ArchitecturesInstallIn64BitMode=x64compatible
 ; would strand the user halfway through an upgrade. With
 ; PrivilegesRequired=lowest, {autopf} resolves to {localappdata}\Programs.
 PrivilegesRequired=lowest
+; The [Registry] entries below add {app} to the user PATH; this makes Setup
+; broadcast WM_SETTINGCHANGE so new terminal windows see it without a sign-out.
+ChangesEnvironment=yes
 OutputDir=..\dist
 OutputBaseFilename=flux-setup-{#MyAppVersion}
 SetupIconFile=..\src\flux\assets\favicon.ico
@@ -100,6 +103,19 @@ Source: "..\vendor\{#MyFfmpegLicense}"; DestDir: "{app}"; Flags: ignoreversion
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
 
+[Registry]
+; Expose {app} on the *user* PATH so `flux --help` and `flux --version` work
+; from a new terminal on an installed copy (issue #85). HKCU because the
+; install is per-user (PrivilegesRequired=lowest, no UAC); ValueType=expandsz
+; keeps the value REG_EXPAND_SZ so any %VAR% entries already in PATH stay
+; expandable. Two rows split the fresh-PATH case so an empty value never gets
+; a leading ";" (Windows reads an empty PATH element as the current
+; directory); the Check functions make reinstalls and silent in-app updates
+; idempotent. Removing the entry on uninstall needs path-substring editing, so
+; that lives in [Code] - Inno has no declarative way to remove part of a value.
+Root: HKCU; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; ValueData: "{app}"; Check: PathNeedsSet('{app}')
+Root: HKCU; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; ValueData: "{olddata};{app}"; Check: PathNeedsAdd('{app}')
+
 [Run]
 ; Interactive installs: a Finish-page launch checkbox (skipped in silent
 ; mode, where there is no Finish page to tick a box on).
@@ -107,3 +123,70 @@ Filename: "{app}\{#MyAppExeName}"; Description: "Launch {#MyAppName}"; Flags: po
 ; Silent runs - the in-app updater's upgrade - relaunch automatically so
 ; the user lands straight on the new version.
 Filename: "{app}\{#MyAppExeName}"; Flags: nowait skipifnotsilent
+
+[Code]
+function PathNeedsSet(Param: string): Boolean;
+var
+  OrigPath: string;
+begin
+  Result := (Trim(Param) <> '')
+    and ((not RegQueryStringValue(HKCU, 'Environment', 'Path', OrigPath))
+      or (Trim(OrigPath) = ''));
+end;
+
+function PathNeedsAdd(Param: string): Boolean;
+var
+  OrigPath: string;
+begin
+  if not RegQueryStringValue(HKCU, 'Environment', 'Path', OrigPath) then
+  begin
+    Result := False;
+    exit;
+  end;
+  if Trim(OrigPath) = '' then
+  begin
+    Result := False;
+    exit;
+  end;
+  Result := Pos(';' + Uppercase(Param) + ';', ';' + Uppercase(OrigPath) + ';') = 0;
+end;
+
+procedure RemoveFromPath(const Entry: string);
+var
+  OrigPath, NewPath, Part: string;
+  I: Integer;
+begin
+  if not RegQueryStringValue(HKCU, 'Environment', 'Path', OrigPath) then
+    exit;
+  NewPath := '';
+  while OrigPath <> '' do
+  begin
+    I := Pos(';', OrigPath);
+    if I > 0 then
+    begin
+      Part := Copy(OrigPath, 1, I - 1);
+      Delete(OrigPath, 1, I);
+    end
+    else
+    begin
+      Part := OrigPath;
+      OrigPath := '';
+    end;
+    if (Part <> '') and (Uppercase(Part) <> Uppercase(Entry)) then
+    begin
+      if NewPath <> '' then
+        NewPath := NewPath + ';';
+      NewPath := NewPath + Part;
+    end;
+  end;
+  if NewPath = '' then
+    RegDeleteValue(HKCU, 'Environment', 'Path')
+  else
+    RegWriteExpandStringValue(HKCU, 'Environment', 'Path', NewPath);
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usUninstall then
+    RemoveFromPath(ExpandConstant('{app}'));
+end;

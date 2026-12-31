@@ -228,7 +228,12 @@ Applying an update is an explicit **Restart & update** action:
 install, `PrivilegesRequired=lowest`, so no UAC prompt) and then destroys
 the window. The setup replaces the app's files and relaunches it (see the
 `[Run]` entries in `installer/flux.iss`), completing the upgrade to whatever
-version the release carried. The action is Windows-only - every release
+version the release carried. The installer also adds `{app}`
+(`%LOCALAPPDATA%\Programs\Flux`) to the user `PATH` under `HKCU\Environment`
+with `ChangesEnvironment=yes` - idempotently, so silent in-app updates never
+duplicate it - and removes that entry on uninstall, which is what makes
+`flux --version` and `flux --help` work in a new terminal (issue #85). The
+action is Windows-only - every release
 artifact is a Windows installer - so anywhere else it returns
 `UNSUPPORTED_PLATFORM` instead of handing a foreign binary to the OS.
 
