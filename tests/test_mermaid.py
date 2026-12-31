@@ -44,6 +44,14 @@ def test_the_vendored_mermaid_bundle_is_pinned() -> None:
     assert BUNDLE.stat().st_size == BUNDLE_SIZE
     assert hashlib.sha256(BUNDLE.read_bytes()).hexdigest() == BUNDLE_SHA256
     assert mermaid.MERMAID_VERSION == "13.0.0"
+    # The bundle is text, so git's EOL conversion would rewrite its 523 LF
+    # line endings on a Windows checkout and change both the size and digest;
+    # .gitattributes has to keep it byte-exact.
+    attributes = (REPO_ROOT / ".gitattributes").read_text(encoding="utf-8")
+    assert "*.min.js binary" in attributes, (
+        "the vendored Mermaid bundle must be marked binary so Windows "
+        "checkouts keep its pinned bytes"
+    )
     license_text = LICENSE.read_text(encoding="utf-8")
     assert "MIT License" in license_text
     assert "Knut Sveidqvist" in license_text
