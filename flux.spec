@@ -24,7 +24,11 @@ from PyInstaller.utils.hooks import copy_metadata, collect_submodules
 # removes that race. webview's own bundled hook (webview/__pyinstaller) is
 # auto-discovered via the pyinstaller40 entry point and adds the js/ and
 # lib/ data files (WebView2 interop DLLs) on top of this.
-hiddenimports = collect_submodules("webview")
+# Pygments loads its lexers, formatters and styles by name at runtime, so the
+# bytecode analysis cannot see the modules a code fence actually asks for and
+# the frozen app would lose syntax highlighting. Collecting its submodules
+# keeps every lexer in the bundle.
+hiddenimports = collect_submodules("webview") + collect_submodules("pygments")
 
 # pillow-heif's binaries do not sit inside the package directory, so
 # PyInstaller's static analysis misses the libraries: on Windows both parts

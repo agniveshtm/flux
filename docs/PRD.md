@@ -56,6 +56,7 @@ split is in `research/phase3-documents/REPORT.md` (and `REPORT-docx.md` for
 | 3.1 PDF in | PDF → TXT; PDF → any image format; `pypdfium2` | **Done** — #49 |
 | 3.2 Rendering and structure | md → PDF through WebView2's print engine; PDF → MD with inferred structure | **Done** — #50 (print path needs a manual desktop check) |
 | 3.3 Widening | HTML/DOCX input → MD; one input, many outputs (one image per PDF page); DOCX survey | **Done** — #51 |
+| 3.4 Code blocks | Pygments highlighting with light/dark/print CSS and a language chip; Mermaid fences → inline SVG through the hidden WebView2 window, source fallback | **Done** — #68 |
 
 ## Phase 1.1 — Format support
 
@@ -482,8 +483,10 @@ reading order. Every one of those is documented rather than silently lost.
 Deliberate limits:
 
 - **One page size** (A4). No page setup, no headers/footers, no page numbers.
-- **No syntax highlighting** in code blocks — monospace and preserved
-  whitespace, not Pygments.
+- **Syntax highlighting shipped in 3.4** — code blocks are coloured by Pygments
+  in both themes (print forced light) and Mermaid fences render as diagrams;
+  the earlier "monospace only, not Pygments" limit is lifted by #68. Unknown
+  languages still fall back to plain monospace text.
 - **No MathJax/KaTeX** — `$x$` stays literal, because the HTML target's plugin
   set is the same and the two must agree.
 - **A code block's leading indentation may flatten** — PDFium's text extraction
@@ -544,6 +547,45 @@ Deliberate limits:
   pages are not collated into a contact sheet.
 - **EPUB, ODT and RTF inputs are still out.** They were never surveyed; an
   EPUB is a zip of XHTML and may ride on the HTML reader if it is ever taken.
+
+### Phase 3.4 — Code blocks that look the part (issues #68)
+
+Markdown code blocks already converted faithfully, but plainly: no colour in
+any language and a ```` ```mermaid ```` fence came out as raw code. 3.4 adds two
+things without changing the format matrix:
+
+- **Syntax highlighting through Pygments.** Pygments 2.21 is a runtime
+  dependency (measured 4.97 MB raw / 1.36 MB zlib; the frozen build collects
+  `pygments` submodules because lexers and styles load by name at runtime). It
+  is capability-gated like the other document libraries - `find_spec`, literal
+  in-function imports - and missing Pygments simply renders plain monospace code
+  instead of failing a conversion. Unknown languages, including Mermaid, fall
+  back to plain escaped text. The exported document ships Pygments' token CSS
+  for the light (`default`) and dark (`monokai`) themes, scoped to
+  `.code-block`, with `@media print` last repeating the light rules and resetting
+  the dark backgrounds so a dark OS theme prints light ink; the fenced language
+  token (sanitised to identifier characters) sits in a `data-lang` chip corner
+  label.
+- **Mermaid fences become inline SVG.** The pinned Mermaid 13.0.0 bundle is
+  vendored at `src/flux/assets/mermaid.min.js` (2,661,855 bytes, SHA-256
+  `bf855332…71bc5`, MIT; no CDN, per offline-first). At conversion time each
+  fence is rendered in both themes through a hidden WebView2 window loading a
+  temporary `file://` page - `NavigateToString` refuses documents over 2 MB and
+  the bundle is 2.66 MB - with `securityLevel: 'strict'`. The returned SVG is
+  sanitised (no script/foreignObject/event handlers/external URLs, deterministic
+  namespaced ids so multiple diagrams cannot collide) and inlined as a
+  light/dark pair swapped by `prefers-color-scheme` and forced light in print;
+  exported HTML/PDF stays script-free. A diagram that fails to parse, a build
+  without WebView2, and a window that never loads all fall back to the plain
+  Mermaid source block for that diagram; TXT output always keeps the source.
+
+Deliberate limits:
+
+- **Mermaid needs the live WebView2 window.** The renderer is injected into
+  `render_html` so the parse and styling are testable headlessly; the real
+  render is verified on a desktop and falls back to source elsewhere.
+- **Only Mermaid is diagrammed.** Other fence languages are highlighted or
+  plain; there is no generic diagram/math engine.
 
 ## Non-Goals
 
@@ -770,3 +812,34 @@ Deliberate limits:
 - [x] `uv run pytest tests/ -q` (337 passed, and 337 in the Linux-shaped run
       with printing unavailable), `node scripts/check-frontend.js` and all
       eight UI checks are green
+
+## Phase 3.4 acceptance criteria
+
+- [x] Known-language fences render Pygments token spans in the HTML output;
+      unknown languages and a missing Pygments fall back to plain code without
+      failing the conversion (`tests/test_documents_fidelity.py`)
+- [x] The exported document carries light (`default`) and dark (`monokai`)
+      token CSS, with `@media print` last repeating the light rules and resetting
+      the dark backgrounds (`tests/test_documents_fidelity.py`)
+- [x] A language label chip is driven by `data-lang`, with a sanitised language
+      token that cannot become markup (`tests/test_documents_fidelity.py`)
+- [x] `flux.spec` collects `pygments` submodules and Pygments stays off the
+      startup path with literal in-function imports
+      (`tests/test_packaging_documents.py`)
+- [x] A `mermaid` fence renders as inline light/dark SVG with deterministic
+      namespaced ids when a renderer is supplied, in HTML and in the HTML handed
+      to the PDF printer (`tests/test_documents_fidelity.py`,
+      `tests/test_documents_converter.py`)
+- [x] Multiple diagrams keep their order and unique ids; a failed diagram falls
+      back to its source block per diagram (`tests/test_mermaid.py`,
+      `tests/test_documents_fidelity.py`)
+- [x] TXT output always keeps the Mermaid source (`tests/test_documents_converter.py`)
+- [x] The vendored Mermaid 13.0.0 bundle is pinned by digest and licence, is
+      bundled from `src/flux/assets` and resolves in both layouts;
+      availability needs Windows, webview and the bundle (`tests/test_mermaid.py`)
+- [x] Sanitizer drops script/foreignObject/event handlers/external URLs and
+      rejects unsafe style attributes; exported HTML has no script
+      (`tests/test_mermaid.py`)
+- [x] Manual desktop spike + end-to-end run: hidden WebView2 renders multiple
+      Mermaid diagrams in both themes, the HTML export is script-free, and
+      Markdown → PDF prints the diagram with the light theme (2026-12-31)

@@ -17,6 +17,7 @@ import io
 import re
 import unicodedata
 import zipfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from importlib.util import find_spec
 from urllib.parse import unquote
@@ -85,6 +86,20 @@ def docx_reader_available() -> bool:
     """
     try:
         return find_spec("mammoth") is not None and find_spec("markdownify") is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def highlight_available() -> bool:
+    """Whether Pygments is installed in this build.
+
+    Highlighting is an enhancement rather than a format gate: a build without
+    Pygments still renders Markdown, HTML and PDF, it only leaves code blocks
+    as plain monospace text. The probe follows the other document libraries
+    and uses `find_spec` so Pygments stays off the startup path.
+    """
+    try:
+        return find_spec("pygments") is not None
     except (ImportError, ValueError):
         return False
 
@@ -273,7 +288,12 @@ def _strip_control(text: str) -> str:
     )
 
 
-def render_html(source: str, title: str, base_dir: Path | None = None) -> str:
+def render_html(
+    source: str,
+    title: str,
+    base_dir: Path | None = None,
+    mermaid_renderer: Callable[[list[str]], list[tuple[str, str] | None]] | None = None,
+) -> str:
     """Render Markdown to one standalone HTML document.
 
     Raw HTML in the source is **escaped, not passed through**. mistune leaves
@@ -293,18 +313,36 @@ def render_html(source: str, title: str, base_dir: Path | None = None) -> str:
     else; a `<link>` would be a network request, and Flux promises none. For the
     same reason **remote images are not emitted as `<img>`** — see
     `_html_renderer`.
+
+    A `mermaid` fence becomes an inline SVG pair (light and dark, swapped by CSS
+    with print forced light) when `mermaid_renderer` is given and returns
+    `(light_svg, dark_svg)` pairs; without a renderer - or when it raises,
+    returns `None`, or produces markup the sanitizer rejects - the block stays
+    the plain source code block. The renderer is injected so `render_html`
+    itself stays synchronous and GUI-free; `MarkdownConverter` supplies the
+    hidden-WebView2 one.
     """
     import mistune
 
+    mermaid_blocks: list[str] | None = [] if mermaid_renderer is not None else None
     renderer = mistune.create_markdown(
-        renderer=_html_renderer(), plugins=list(MARKDOWN_PLUGINS)
+        renderer=_html_renderer(mermaid_blocks), plugins=list(MARKDOWN_PLUGINS)
     )
     body = renderer(source)
+    if mermaid_blocks:
+        body = _inline_mermaid(body, mermaid_blocks, mermaid_renderer)
     base = ""
     if base_dir is not None:
         href = html.escape(base_dir.resolve().as_uri().rstrip("/") + "/", quote=True)
         base = f'<base href="{href}">\n'
-    return _HTML_DOCUMENT.format(title=html.escape(title), base=base, body=body)
+    syntax_light, syntax_dark = _syntax_css()
+    return _HTML_DOCUMENT.format(
+        title=html.escape(title),
+        base=base,
+        body=body,
+        syntax_light=syntax_light,
+        syntax_dark=syntax_dark,
+    )
 
 
 # A scheme as WHATWG spells it: a letter, then scheme characters, then a colon.
@@ -378,7 +416,7 @@ def _is_remote_image(url: object) -> bool:
     return _URL_SCHEME.match(text) is not None
 
 
-def _html_renderer():
+def _html_renderer(mermaid_blocks: list[str] | None = None):
     """mistune's HTML renderer, with remote images turned back into text.
 
     Escaping raw HTML is not enough on its own: `![x](https://tracker/p.png)` is
@@ -398,6 +436,12 @@ def _html_renderer():
     `escape=True` stays on the renderer, which is why it is constructed here
     rather than passed to `create_markdown` — an explicit renderer instance owns
     that decision.
+
+    When `mermaid_blocks` is a list, a `mermaid` fence is collected there and
+    replaced by an HTML comment placeholder that `render_html` swaps for the
+    rendered SVG (or the plain code block when rendering fails). With `None`
+    the fence renders like any other code block, which is what a direct
+    `render_html` call without a renderer gets.
     """
     import mistune
 
@@ -408,7 +452,156 @@ def _html_renderer():
                 return f"[image: {label}]"
             return super().image(text, url, title)
 
+        def block_code(self, code: str, info: str | None = None) -> str:
+            lang = _code_language(info)
+            if mermaid_blocks is not None and lang.lower() == "mermaid":
+                mermaid_blocks.append(code)
+                return f"<!--flux-mermaid-{len(mermaid_blocks) - 1}-->"
+            return _code_block_html(code, lang)
+
     return _StandaloneRenderer(escape=True)
+
+
+# Fenced info strings are whatever the author typed after the backticks. A
+# language name is an identifier (`python`, `c++`, `objective-c`); anything else
+# is dropped so the token can sit in a class name and a `data-lang` chip without
+# ever becoming markup. The cap keeps a pathological info string from bloating
+# the exported document.
+_CODE_LANGUAGE = re.compile(r"[^A-Za-z0-9_+.#-]")
+_CODE_LANGUAGE_MAX = 32
+
+
+def _code_language(info: str | None) -> str:
+    """The language token of a fenced code block, or "" when it names none."""
+    if not info:
+        return ""
+    stripped = info.strip()
+    if not stripped:
+        return ""
+    token = stripped.split(None, 1)[0]
+    return _CODE_LANGUAGE.sub("", token)[:_CODE_LANGUAGE_MAX]
+
+
+def _code_block_html(code: str, lang: str) -> str:
+    """One fenced code block: chip label, language class and highlights."""
+    import mistune
+
+    highlighted = _highlight_code(code, lang)
+    if highlighted is None:
+        highlighted = mistune.util.escape(code)
+    attrs = ""
+    code_class = ""
+    if lang:
+        label = html.escape(lang, quote=True)
+        attrs = f' data-lang="{label}"'
+        code_class = f' class="language-{label}"'
+    return (
+        f'<div class="code-block"{attrs}><pre><code{code_class}>'
+        f"{highlighted}</code></pre></div>\n"
+    )
+
+
+def _inline_mermaid(
+    body: str,
+    codes: list[str],
+    renderer: Callable[[list[str]], list[tuple[str, str] | None]] | None,
+) -> str:
+    """Replace Mermaid placeholders with inline SVG, or with the source block.
+
+    Every failure - the renderer raising, returning short, returning a pair the
+    sanitizer rejects - falls back to the plain Mermaid code block for that
+    diagram alone, so one bad fence never loses the rest of the document.
+    """
+    outcomes: list[object] = [None] * len(codes)
+    if renderer is not None:
+        try:
+            rendered = list(renderer(list(codes)))
+        except Exception:  # noqa: BLE001 - a failed renderer falls back to source
+            rendered = []
+        if len(rendered) >= len(codes):
+            outcomes = rendered
+    for index, code in enumerate(codes):
+        marker = f"<!--flux-mermaid-{index}-->"
+        figure = _mermaid_figure(outcomes[index], index + 1)
+        body = body.replace(marker, figure or _code_block_html(code, "mermaid"), 1)
+    return body
+
+
+def _mermaid_figure(outcome: object, index: int) -> str | None:
+    """Wrap one rendered diagram, or None when it cannot be inlined safely."""
+    if not isinstance(outcome, (tuple, list)) or len(outcome) != 2:
+        return None
+    light_raw, dark_raw = outcome
+    from flux.services.mermaid import sanitize_svg
+
+    light = sanitize_svg(light_raw, f"flux-mermaid-{index}-light")
+    dark = sanitize_svg(dark_raw, f"flux-mermaid-{index}-dark")
+    if light is None or dark is None:
+        return None
+    return (
+        '<figure class="mermaid-diagram">'
+        f'<div class="mermaid-light">{light}</div>'
+        f'<div class="mermaid-dark">{dark}</div>'
+        "</figure>\n"
+    )
+
+
+def _highlight_code(code: str, lang: str) -> str | None:
+    """Highlight `code` as `lang` with Pygments, or None to keep it plain.
+
+    None covers every reason the plain path is the right answer: no language
+    was named, Pygments is not installed in this build, the language is one
+    Pygments has no lexer for (Mermaid, for instance), or highlighting raised.
+    Highlighting is an enhancement, so none of those may fail a conversion.
+    """
+    if not lang or not highlight_available():
+        return None
+    try:
+        return _pygments_highlight(code, lang)
+    except Exception:  # noqa: BLE001 - a highlighting failure is never a failed conversion
+        return None
+
+
+def _pygments_highlight(code: str, lang: str) -> str:
+    """The literal-import half of `_highlight_code` (Pygments may raise)."""
+    from pygments import highlight
+    from pygments.formatters import HtmlFormatter
+    from pygments.lexers import get_lexer_by_name
+
+    lexer = get_lexer_by_name(lang, stripnl=False, ensurenl=False)
+    return highlight(code, lexer, HtmlFormatter(nowrap=True))
+
+
+def _token_css(style: str) -> str:
+    """Pygments' token rules for `style`, scoped to `.code-block`.
+
+    Only the `.code-block .<token>` lines are kept. `get_style_defs` also emits
+    a bare `pre { line-height: ... }` and lineno helpers, which would override
+    the exported document's own layout rules.
+    """
+    from pygments.formatters import HtmlFormatter
+
+    rules: list[str] = []
+    for line in HtmlFormatter(style=style).get_style_defs(".code-block").splitlines():
+        line = line.strip()
+        if line.startswith(".code-block ."):
+            rules.append("  " + line)
+    return "\n".join(rules)
+
+
+def _syntax_css() -> tuple[str, str]:
+    """The light and dark token stylesheets, or two empty strings.
+
+    Property names are Pygments' own: `default` is the light theme the light
+    document uses and `monokai` the dark one. A broken or missing Pygments
+    yields no token CSS, matching the plain code blocks it produces.
+    """
+    if not highlight_available():
+        return "", ""
+    try:
+        return _token_css("default"), _token_css("monokai")
+    except Exception:  # noqa: BLE001 - styling is never a failed conversion
+        return "", ""
 
 
 def render_text(source: str) -> str:
@@ -559,6 +752,27 @@ _HTML_DOCUMENT = """<!DOCTYPE html>
   }}
   pre {{ background: #f4f4f6; padding: 1rem; border-radius: 0.5rem; overflow-x: auto; }}
   pre code {{ background: none; padding: 0; }}
+  .code-block {{ position: relative; margin: 0 0 1rem; }}
+  .code-block pre {{ margin: 0; }}
+  .code-block[data-lang] pre {{ padding-top: 1.6rem; }}
+  .code-block[data-lang]::before {{
+    content: attr(data-lang);
+    position: absolute;
+    top: 0.4rem;
+    right: 0.6rem;
+    font-family: ui-monospace, "SFMono-Regular", "Cascadia Code", Consolas, monospace;
+    font-size: 0.7rem;
+    line-height: 1.4;
+    color: #6a6a75;
+    background: #e6e6ec;
+    padding: 0.05rem 0.4rem;
+    border-radius: 0.25rem;
+    pointer-events: none;
+  }}
+  {syntax_light}
+  .mermaid-diagram {{ margin: 0 0 1rem; }}
+  .mermaid-diagram svg {{ display: block; max-width: 100%; height: auto; margin: 0 auto; }}
+  .mermaid-dark {{ display: none; }}
   blockquote {{ margin-left: 0; padding-left: 1rem; border-left: 3px solid #d6d6dd; color: #55555e; }}
   table {{ border-collapse: collapse; width: 100%; }}
   th, td {{ border: 1px solid #d6d6dd; padding: 0.4rem 0.6rem; text-align: left; }}
@@ -568,6 +782,10 @@ _HTML_DOCUMENT = """<!DOCTYPE html>
     body {{ color: #ececf1; background: #131316; }}
     a {{ color: #ff7d92; }}
     code, pre, th {{ background: #1e1e22; }}
+    .code-block[data-lang]::before {{ color: #a9a9b4; background: #2a2a31; }}
+    .mermaid-light {{ display: none; }}
+    .mermaid-dark {{ display: block; }}
+    {syntax_dark}
     blockquote {{ border-left-color: #3a3a42; color: #a9a9b4; }}
     th, td {{ border-color: #3a3a42; }}
   }}
@@ -582,6 +800,13 @@ _HTML_DOCUMENT = """<!DOCTYPE html>
     main {{ max-width: none; }}
     * {{ -webkit-print-color-adjust: exact; print-color-adjust: exact; }}
     a {{ color: #111114; text-decoration: underline; }}
+    code, pre, th {{ background: #f4f4f6; }}
+    .code-block[data-lang]::before {{ color: #6a6a75; background: #e6e6ec; }}
+    .mermaid-light {{ display: block; }}
+    .mermaid-dark {{ display: none; }}
+    {syntax_light}
+    blockquote {{ border-left-color: #d6d6dd; color: #55555e; }}
+    th, td {{ border-color: #d6d6dd; }}
     h1, h2, h3, h4, h5, h6 {{ break-after: avoid; page-break-after: avoid; }}
     /* A code block wraps instead of clipping: a 200-character line is normal
        in configs and URLs, and a clipped document is a failed conversion. */
@@ -589,7 +814,7 @@ _HTML_DOCUMENT = """<!DOCTYPE html>
     /* Cells break rather than widening the table past the page. */
     table {{ table-layout: auto; width: 100%; }}
     th, td {{ overflow-wrap: anywhere; word-break: break-word; }}
-    tr, img, pre, blockquote, li {{ break-inside: avoid; page-break-inside: avoid; }}
+    tr, img, pre, blockquote, li, .code-block, .mermaid-diagram {{ break-inside: avoid; page-break-inside: avoid; }}
     img {{ max-width: 100%; height: auto; }}
   }}
 </style>

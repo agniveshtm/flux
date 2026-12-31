@@ -49,6 +49,7 @@ from flux.services.documents import (
     render_html,
     render_text,
 )
+from flux.services.mermaid import mermaid_available, render_diagrams
 from flux.services.pdf_print import PrintError, html_to_pdf, print_available
 
 
@@ -94,10 +95,16 @@ class DocumentConverter(BaseConverter):
 class MarkdownConverter(DocumentConverter):
     """Markdown to one standalone HTML document, or to a PDF of it."""
 
-    def __init__(self, printer: Callable[[str, Path], None] | None = None) -> None:
+    def __init__(
+        self,
+        printer: Callable[[str, Path], None] | None = None,
+        mermaid_renderer: Callable[[list[str]], list[tuple[str, str] | None]] | None = None,
+    ) -> None:
         # Injected so the converter's own side is testable without a GUI: the
-        # real printer needs a live WebView2, which a headless run cannot start.
+        # real printer needs a live WebView2, which a headless run cannot start,
+        # and the Mermaid renderer needs a hidden WebView2 window.
         self._printer = printer
+        self._mermaid_renderer = mermaid_renderer
 
     @property
     def supported_input_formats(self) -> list[str]:
@@ -150,7 +157,15 @@ class MarkdownConverter(DocumentConverter):
             # base_dir: relative image paths resolve against the source
             # document's directory, not the output folder - the same anchor the
             # print view needs.
-            rendered = render_html(text, source.stem, base_dir=source.parent)
+            mermaid_renderer = self._mermaid_renderer
+            if mermaid_renderer is None and mermaid_available():
+                mermaid_renderer = render_diagrams
+            rendered = render_html(
+                text,
+                source.stem,
+                base_dir=source.parent,
+                mermaid_renderer=mermaid_renderer,
+            )
         except Exception as exc:  # noqa: BLE001 - reported as a conversion error
             return False, f"{source.name}: could not render: {exc}"
 
