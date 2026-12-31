@@ -113,6 +113,8 @@ def _sanitize_element(element: ET.Element) -> None:
     tag = _local_name(element.tag)
     if tag in _FORBIDDEN_TAGS:
         raise _DropElement(tag)
+    if tag == "style" and _STYLE_UNSAFE.search("".join(element.itertext())):
+        raise _UnsafeSvg("style")
     for name in list(element.attrib):
         local = _local_name(name)
         value = element.attrib[name]
@@ -138,14 +140,26 @@ def _namespace_ids(root: ET.Element, diagram_id: str) -> None:
     Multiple diagrams share one HTML page, so a Mermaid-generated id (`A`,
     `color-0`, ...) would collide with the next diagram's. References are
     rewritten with the ids: `url(#id)`, `href="#id"` and the space-separated
-    `aria-labelledby` style attributes.
+    `aria-labelledby` style attributes. Two original ids can collapse onto the
+    same cleaned base (`a:b` and `a-b` both become `a-b`), so a suffix keeps the
+    namespaced ids distinct.
     """
     mapping: dict[str, str] = {}
+    used = {diagram_id}
     for element in root.iter():
         old = element.attrib.get("id")
         if old is None:
             continue
-        new = diagram_id if element is root else f"{diagram_id}-{_ID_SAFE.sub('-', old)}"
+        if element is root:
+            new = diagram_id
+        else:
+            base = f"{diagram_id}-{_ID_SAFE.sub('-', old)}"
+            new = base
+            suffix = 2
+            while new in used:
+                new = f"{base}-{suffix}"
+                suffix += 1
+            used.add(new)
         mapping[old] = new
         element.attrib["id"] = new
     root.attrib.setdefault("id", diagram_id)

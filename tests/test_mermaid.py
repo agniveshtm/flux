@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import pathlib
+import re
 import sys
 from urllib.parse import urlparse
 from urllib.request import url2pathname
@@ -282,6 +283,49 @@ def test_sanitize_svg_rejects_unsafe_markup_and_non_svg() -> None:
         "</svg>"
     )
     assert mermaid.sanitize_svg(imported, "x") is None
+
+
+def test_sanitize_svg_rejects_external_urls_in_style_elements() -> None:
+    """A `<style>` element's text is CSS too - an @import there is a fetch."""
+    for css in (
+        "@import url(https://evil.example/x.css);",
+        "rect { fill: url(https://evil.example/p.svg); }",
+        "rect { background: url('https://evil.example/p.png'); }",
+        "rect { behavior: expression(alert(1)); }",
+    ):
+        hostile = (
+            '<svg xmlns="http://www.w3.org/2000/svg">'
+            f"<style>{css}</style><rect/></svg>"
+        )
+        assert mermaid.sanitize_svg(hostile, "x") is None, css
+
+    safe = (
+        '<svg xmlns="http://www.w3.org/2000/svg">'
+        "<style>.node { fill: #ffffff; }</style><rect/></svg>"
+    )
+    out = mermaid.sanitize_svg(safe, "x")
+    assert out is not None and ".node { fill: #ffffff; }" in out
+
+
+def test_sanitize_svg_keeps_colliding_namespaced_ids_unique() -> None:
+    """`a:b` and `a-b` clean to the same base, so the second gets a suffix."""
+    svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" id="root">'
+        '<g id="a:b" fill="url(#a:b)"/>'
+        '<g id="a-b" fill="url(#a-b)"/>'
+        '<text aria-labelledby="a:b a-b">labels</text>'
+        "</svg>"
+    )
+    out = mermaid.sanitize_svg(svg, "flux-mermaid-1-light")
+
+    assert out is not None
+    ids = set(re.findall(r'(?<![-\w])id="([^"]+)"', out))
+    assert len(ids) == 3, f"namespaced ids collided: {ids}"
+    assert 'id="flux-mermaid-1-light-a-b"' in out
+    assert 'id="flux-mermaid-1-light-a-b-2"' in out
+    assert 'fill="url(#flux-mermaid-1-light-a-b)"' in out
+    assert 'fill="url(#flux-mermaid-1-light-a-b-2)"' in out
+    assert 'aria-labelledby="flux-mermaid-1-light-a-b flux-mermaid-1-light-a-b-2"' in out
 
 
 def test_sanitize_svg_namespaces_ids_and_rewrites_their_references() -> None:

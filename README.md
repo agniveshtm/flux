@@ -227,7 +227,7 @@ CI jobs because they need a browser, which the CI runner does not install.
 platform win32 -- Python 3.12.13, pytest-9.2.0, pluggy-1.6.0
 rootdir: D:\Projects\flux
 configfile: pyproject.toml
-collected 511 items
+collected 513 items
 
 tests\test_audio_converter.py .................                          [  3%]
 tests\test_documents_converter.py ...................................... [ 10%]
@@ -235,7 +235,7 @@ tests\test_documents_converter.py ...................................... [ 10%]
 ...
 tests\test_window_jobs.py .                                              [100%]
 
-======================= 511 passed in 88.55s (0:01:28) ========================
+======================= 513 passed in 138.46s (0:02:18) =======================
 ```
 
 `node scripts/check-frontend.js` (abridged):

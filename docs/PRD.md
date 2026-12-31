@@ -838,8 +838,8 @@ Deliberate limits:
       bundled from `src/flux/assets` and resolves in both layouts;
       availability needs Windows, webview and the bundle (`tests/test_mermaid.py`)
 - [x] Sanitizer drops script/foreignObject/event handlers/external URLs and
-      rejects unsafe style attributes; exported HTML has no script
-      (`tests/test_mermaid.py`)
+      rejects unsafe style attributes or `<style>` element text; exported HTML
+      has no script (`tests/test_mermaid.py`)
 - [x] Manual desktop spike + end-to-end run: hidden WebView2 renders multiple
       Mermaid diagrams in both themes, the HTML export is script-free, and
       Markdown → PDF prints the diagram with the light theme (2026-12-31)
