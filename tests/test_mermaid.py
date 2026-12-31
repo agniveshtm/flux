@@ -283,6 +283,12 @@ def test_sanitize_svg_rejects_unsafe_markup_and_non_svg() -> None:
         "</svg>"
     )
     assert mermaid.sanitize_svg(imported, "x") is None
+    escaped_style = (
+        '<svg xmlns="http://www.w3.org/2000/svg">'
+        '<rect style="fill: \\75rl(https://evil.example/p.svg)"/>'
+        "</svg>"
+    )
+    assert mermaid.sanitize_svg(escaped_style, "x") is None
 
 
 def test_sanitize_svg_rejects_external_urls_in_style_elements() -> None:
@@ -292,6 +298,12 @@ def test_sanitize_svg_rejects_external_urls_in_style_elements() -> None:
         "rect { fill: url(https://evil.example/p.svg); }",
         "rect { background: url('https://evil.example/p.png'); }",
         "rect { behavior: expression(alert(1)); }",
+        # CSS escape decoding turns \75rl( into url( and \40 into @.
+        "rect { fill: \\75rl(https://evil.example/p.svg); }",
+        "\\40 import url(https://evil.example/x.css);",
+        # No url() wrapper, still a fetch.
+        'rect { background-image: image-set("https://evil.example/x.png" 1x); }',
+        "rect { background: url(//evil.example/x.png); }",
     ):
         hostile = (
             '<svg xmlns="http://www.w3.org/2000/svg">'

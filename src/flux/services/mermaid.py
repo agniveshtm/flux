@@ -108,12 +108,25 @@ class _UnsafeSvg(Exception):
     """Mermaid produced something the sanitizer refuses to inline."""
 
 
+def _style_has_url(value: str) -> bool:
+    """Whether a CSS value can fetch something or run code.
+
+    CSS backslash escapes (`\\75rl(` is `url(`) are how a sanitizer that only
+    checks literal `url(` gets bypassed, so any backslash in a style is refused
+    outright - Mermaid's generated styles use none. `//` covers protocol-
+    relative and `image-set()` URLs that have no `url(...)` wrapper.
+    """
+    if "\\" in value or "//" in value:
+        return True
+    return _STYLE_UNSAFE.search(value) is not None
+
+
 def _sanitize_element(element: ET.Element) -> None:
     """Strip executable/embedded content and external URLs from a subtree."""
     tag = _local_name(element.tag)
     if tag in _FORBIDDEN_TAGS:
         raise _DropElement(tag)
-    if tag == "style" and _STYLE_UNSAFE.search("".join(element.itertext())):
+    if tag == "style" and _style_has_url("".join(element.itertext())):
         raise _UnsafeSvg("style")
     for name in list(element.attrib):
         local = _local_name(name)
@@ -125,7 +138,7 @@ def _sanitize_element(element: ET.Element) -> None:
             if not value.strip().startswith("#"):
                 del element.attrib[name]
             continue
-        if local == "style" and _STYLE_UNSAFE.search(value):
+        if local == "style" and _style_has_url(value):
             raise _UnsafeSvg("style")
     for child in list(element):
         try:
