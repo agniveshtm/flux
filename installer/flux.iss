@@ -51,6 +51,9 @@ ArchitecturesInstallIn64BitMode=x64compatible
 ; would strand the user halfway through an upgrade. With
 ; PrivilegesRequired=lowest, {autopf} resolves to {localappdata}\Programs.
 PrivilegesRequired=lowest
+; The [Code] hooks below add {app} to the user PATH; this makes Setup broadcast
+; WM_SETTINGCHANGE so new terminal windows see it without a sign-out.
+ChangesEnvironment=yes
 OutputDir=..\dist
 OutputBaseFilename=flux-setup-{#MyAppVersion}
 SetupIconFile=..\src\flux\assets\favicon.ico
@@ -107,3 +110,89 @@ Filename: "{app}\{#MyAppExeName}"; Description: "Launch {#MyAppName}"; Flags: po
 ; Silent runs - the in-app updater's upgrade - relaunch automatically so
 ; the user lands straight on the new version.
 Filename: "{app}\{#MyAppExeName}"; Flags: nowait skipifnotsilent
+
+[Code]
+// Expose {app} on the *user* PATH so `flux --help` and `flux --version` work in
+// a new terminal on an installed copy (issue #85). HKCU because the install is
+// per-user (PrivilegesRequired=lowest, no UAC), and the value stays
+// REG_EXPAND_SZ so existing %VAR% entries keep expanding.
+//
+// PATH is rewritten entry by entry rather than appended as "{olddata};{app}":
+// that string form turns a PATH already ending in ';' into "...;;{app}", whose
+// empty element Windows resolves to the current directory and searches ahead
+// of {app}. Splitting on ';' drops empty entries, compares case-insensitively,
+// keeps exactly one copy of {app} on reinstall/silent in-app update, and makes
+// uninstall remove the same entry without touching the rest of PATH.
+function SamePathEntry(const A, B: string): Boolean;
+begin
+  Result := Uppercase(A) = Uppercase(B);
+end;
+
+procedure UpdatePath(const Entry: string; AddEntry: Boolean);
+var
+  OrigPath, NewPath, Part: string;
+  I: Integer;
+  Found, Kept: Boolean;
+begin
+  if not RegQueryStringValue(HKCU, 'Environment', 'Path', OrigPath) then
+    OrigPath := '';
+  NewPath := '';
+  Found := False;
+  Kept := False;
+  while OrigPath <> '' do
+  begin
+    I := Pos(';', OrigPath);
+    if I > 0 then
+    begin
+      Part := Copy(OrigPath, 1, I - 1);
+      Delete(OrigPath, 1, I);
+    end
+    else
+    begin
+      Part := OrigPath;
+      OrigPath := '';
+    end;
+    if Part <> '' then
+    begin
+      if SamePathEntry(Part, Entry) then
+      begin
+        Found := True;
+        if AddEntry and (not Kept) then
+        begin
+          if NewPath <> '' then
+            NewPath := NewPath + ';';
+          NewPath := NewPath + Part;
+          Kept := True;
+        end;
+      end
+      else
+      begin
+        if NewPath <> '' then
+          NewPath := NewPath + ';';
+        NewPath := NewPath + Part;
+      end;
+    end;
+  end;
+  if AddEntry and (not Found) then
+  begin
+    if NewPath <> '' then
+      NewPath := NewPath + ';';
+    NewPath := NewPath + Entry;
+  end;
+  if NewPath = '' then
+    RegDeleteValue(HKCU, 'Environment', 'Path')
+  else
+    RegWriteExpandStringValue(HKCU, 'Environment', 'Path', NewPath);
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then
+    UpdatePath(ExpandConstant('{app}'), True);
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usUninstall then
+    UpdatePath(ExpandConstant('{app}'), False);
+end;

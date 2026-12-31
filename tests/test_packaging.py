@@ -79,6 +79,85 @@ def test_installer_declares_the_built_architecture() -> None:
     assert "ArchitecturesInstallIn64BitMode=x64compatible" in source
 
 
+def _iss_code() -> str:
+    """The [Code] section with runs of whitespace collapsed to one space."""
+    source = ISS.read_text(encoding="utf-8")
+    match = re.search(r"(?ms)^\[Code\]\s*$(.*)", source)
+    assert match, "[Code] section not found in installer/flux.iss"
+    section = match.group(1)
+    # [Code] is Pascal Script: `;` ends a statement, so an Inno-style comment
+    # line makes ISCC abort with "'BEGIN' expected" instead of compiling.
+    for line in section.splitlines():
+        assert not line.lstrip().startswith(";"), (
+            f"[Code] uses a `;` comment (not valid Pascal Script): {line!r}"
+        )
+    return re.sub(r"\s+", " ", section).strip()
+
+
+def test_installer_adds_the_app_to_the_user_path() -> None:
+    """Issue #85: an installed copy exposes `flux` on PATH in a new terminal.
+
+    The edit lives in [Code] rather than a declarative `ValueData:
+    "{olddata};{app}"` row: that string form turns a PATH already ending in ';'
+    into "...;;{app}", whose empty element Windows resolves to the current
+    directory and searches ahead of {app}. Rewriting PATH entry by entry keeps
+    HKCU per-user (no admin), REG_EXPAND_SZ, idempotent on reinstall/silent
+    update, and cleans up on uninstall.
+    """
+    source = ISS.read_text(encoding="utf-8")
+    assert re.search(r"^ChangesEnvironment=yes\s*$", source, re.MULTILINE), (
+        "the installer changes PATH but does not broadcast the change"
+    )
+    assert not re.search(r'ValueData:\s*"\{olddata\};', source), (
+        "the declarative append produces ';;{app}' when PATH ends in ';'"
+    )
+
+    code = _iss_code()
+    assert (
+        "procedure CurStepChanged(CurStep: TSetupStep); begin "
+        "if CurStep = ssPostInstall then UpdatePath(ExpandConstant('{app}'), True); end;"
+    ) in code, "PATH must be added in the post-install step"
+    assert (
+        "function SamePathEntry(const A, B: string): Boolean; begin "
+        "Result := Uppercase(A) = Uppercase(B); end;"
+    ) in code, "PATH entries must compare case-insensitively"
+    assert "if Part <> '' then begin" in code, (
+        "empty PATH entries (the current directory) must be dropped"
+    )
+    assert "if SamePathEntry(Part, Entry) then begin" in code
+    assert "if AddEntry and (not Kept) then begin" in code, (
+        "an existing {app} entry is kept once, never duplicated"
+    )
+    assert "if AddEntry and (not Found) then begin" in code, (
+        "a missing {app} entry is appended"
+    )
+    assert (
+        "if NewPath <> '' then NewPath := NewPath + ';'; NewPath := NewPath + Entry;"
+    ) in code, "a separator is only added between two non-empty entries"
+    assert (
+        "if not RegQueryStringValue(HKCU, 'Environment', 'Path', OrigPath) "
+        "then OrigPath := '';"
+    ) in code, "a missing user PATH starts empty"
+
+
+def test_installer_removes_the_path_entry_on_uninstall() -> None:
+    """Uninstall must not leave a dangling {app} entry in the user PATH."""
+    code = _iss_code()
+
+    assert (
+        "procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep); begin "
+        "if CurUninstallStep = usUninstall then "
+        "UpdatePath(ExpandConstant('{app}'), False); end;"
+    ) in code, "removal must be wired to the uninstall step"
+    assert (
+        "if NewPath = '' then RegDeleteValue(HKCU, 'Environment', 'Path') "
+        "else RegWriteExpandStringValue(HKCU, 'Environment', 'Path', NewPath);"
+    ) in code, (
+        "an empty result deletes the value; remaining entries are rewritten "
+        "as REG_EXPAND_SZ"
+    )
+
+
 def _iss_defines() -> dict[str, str]:
     """The #define constants the .iss uses for artifact names."""
     return dict(
