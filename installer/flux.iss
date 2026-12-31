@@ -112,17 +112,17 @@ Filename: "{app}\{#MyAppExeName}"; Description: "Launch {#MyAppName}"; Flags: po
 Filename: "{app}\{#MyAppExeName}"; Flags: nowait skipifnotsilent
 
 [Code]
-; Expose {app} on the *user* PATH so `flux --help` and `flux --version` work in
-; a new terminal on an installed copy (issue #85). HKCU because the install is
-; per-user (PrivilegesRequired=lowest, no UAC), and the value stays
-; REG_EXPAND_SZ so existing %VAR% entries keep expanding.
-;
-; PATH is rewritten entry by entry rather than appended as "{olddata};{app}":
-; that string form turns a PATH already ending in ';' into "...;;{app}", whose
-; empty element Windows resolves to the current directory and searches ahead
-; of {app}. Splitting on ';' drops empty entries, compares case-insensitively,
-; keeps exactly one copy of {app} on reinstall/silent in-app update, and makes
-; uninstall remove the same entry without touching the rest of PATH.
+// Expose {app} on the *user* PATH so `flux --help` and `flux --version` work in
+// a new terminal on an installed copy (issue #85). HKCU because the install is
+// per-user (PrivilegesRequired=lowest, no UAC), and the value stays
+// REG_EXPAND_SZ so existing %VAR% entries keep expanding.
+//
+// PATH is rewritten entry by entry rather than appended as "{olddata};{app}":
+// that string form turns a PATH already ending in ';' into "...;;{app}", whose
+// empty element Windows resolves to the current directory and searches ahead
+// of {app}. Splitting on ';' drops empty entries, compares case-insensitively,
+// keeps exactly one copy of {app} on reinstall/silent in-app update, and makes
+// uninstall remove the same entry without touching the rest of PATH.
 function SamePathEntry(const A, B: string): Boolean;
 begin
   Result := Uppercase(A) = Uppercase(B);

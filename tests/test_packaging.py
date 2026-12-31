@@ -82,8 +82,16 @@ def test_installer_declares_the_built_architecture() -> None:
 def _iss_code() -> str:
     """The [Code] section with runs of whitespace collapsed to one space."""
     source = ISS.read_text(encoding="utf-8")
-    code = source[source.index("[Code]"):]
-    return re.sub(r"\s+", " ", code).strip()
+    match = re.search(r"(?ms)^\[Code\]\s*$(.*)", source)
+    assert match, "[Code] section not found in installer/flux.iss"
+    section = match.group(1)
+    # [Code] is Pascal Script: `;` ends a statement, so an Inno-style comment
+    # line makes ISCC abort with "'BEGIN' expected" instead of compiling.
+    for line in section.splitlines():
+        assert not line.lstrip().startswith(";"), (
+            f"[Code] uses a `;` comment (not valid Pascal Script): {line!r}"
+        )
+    return re.sub(r"\s+", " ", section).strip()
 
 
 def test_installer_adds_the_app_to_the_user_path() -> None:
