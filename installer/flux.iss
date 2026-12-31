@@ -51,8 +51,8 @@ ArchitecturesInstallIn64BitMode=x64compatible
 ; would strand the user halfway through an upgrade. With
 ; PrivilegesRequired=lowest, {autopf} resolves to {localappdata}\Programs.
 PrivilegesRequired=lowest
-; The [Registry] entries below add {app} to the user PATH; this makes Setup
-; broadcast WM_SETTINGCHANGE so new terminal windows see it without a sign-out.
+; The [Code] hooks below add {app} to the user PATH; this makes Setup broadcast
+; WM_SETTINGCHANGE so new terminal windows see it without a sign-out.
 ChangesEnvironment=yes
 OutputDir=..\dist
 OutputBaseFilename=flux-setup-{#MyAppVersion}
@@ -103,19 +103,6 @@ Source: "..\vendor\{#MyFfmpegLicense}"; DestDir: "{app}"; Flags: ignoreversion
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
 
-[Registry]
-; Expose {app} on the *user* PATH so `flux --help` and `flux --version` work
-; from a new terminal on an installed copy (issue #85). HKCU because the
-; install is per-user (PrivilegesRequired=lowest, no UAC); ValueType=expandsz
-; keeps the value REG_EXPAND_SZ so any %VAR% entries already in PATH stay
-; expandable. Two rows split the fresh-PATH case so an empty value never gets
-; a leading ";" (Windows reads an empty PATH element as the current
-; directory); the Check functions make reinstalls and silent in-app updates
-; idempotent. Removing the entry on uninstall needs path-substring editing, so
-; that lives in [Code] - Inno has no declarative way to remove part of a value.
-Root: HKCU; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; ValueData: "{app}"; Check: PathNeedsSet('{app}')
-Root: HKCU; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; ValueData: "{olddata};{app}"; Check: PathNeedsAdd('{app}')
-
 [Run]
 ; Interactive installs: a Finish-page launch checkbox (skipped in silent
 ; mode, where there is no Finish page to tick a box on).
@@ -125,40 +112,33 @@ Filename: "{app}\{#MyAppExeName}"; Description: "Launch {#MyAppName}"; Flags: po
 Filename: "{app}\{#MyAppExeName}"; Flags: nowait skipifnotsilent
 
 [Code]
-function PathNeedsSet(Param: string): Boolean;
-var
-  OrigPath: string;
+; Expose {app} on the *user* PATH so `flux --help` and `flux --version` work in
+; a new terminal on an installed copy (issue #85). HKCU because the install is
+; per-user (PrivilegesRequired=lowest, no UAC), and the value stays
+; REG_EXPAND_SZ so existing %VAR% entries keep expanding.
+;
+; PATH is rewritten entry by entry rather than appended as "{olddata};{app}":
+; that string form turns a PATH already ending in ';' into "...;;{app}", whose
+; empty element Windows resolves to the current directory and searches ahead
+; of {app}. Splitting on ';' drops empty entries, compares case-insensitively,
+; keeps exactly one copy of {app} on reinstall/silent in-app update, and makes
+; uninstall remove the same entry without touching the rest of PATH.
+function SamePathEntry(const A, B: string): Boolean;
 begin
-  Result := (Trim(Param) <> '')
-    and ((not RegQueryStringValue(HKCU, 'Environment', 'Path', OrigPath))
-      or (Trim(OrigPath) = ''));
+  Result := Uppercase(A) = Uppercase(B);
 end;
 
-function PathNeedsAdd(Param: string): Boolean;
-var
-  OrigPath: string;
-begin
-  if not RegQueryStringValue(HKCU, 'Environment', 'Path', OrigPath) then
-  begin
-    Result := False;
-    exit;
-  end;
-  if Trim(OrigPath) = '' then
-  begin
-    Result := False;
-    exit;
-  end;
-  Result := Pos(';' + Uppercase(Param) + ';', ';' + Uppercase(OrigPath) + ';') = 0;
-end;
-
-procedure RemoveFromPath(const Entry: string);
+procedure UpdatePath(const Entry: string; AddEntry: Boolean);
 var
   OrigPath, NewPath, Part: string;
   I: Integer;
+  Found, Kept: Boolean;
 begin
   if not RegQueryStringValue(HKCU, 'Environment', 'Path', OrigPath) then
-    exit;
+    OrigPath := '';
   NewPath := '';
+  Found := False;
+  Kept := False;
   while OrigPath <> '' do
   begin
     I := Pos(';', OrigPath);
@@ -172,12 +152,32 @@ begin
       Part := OrigPath;
       OrigPath := '';
     end;
-    if (Part <> '') and (Uppercase(Part) <> Uppercase(Entry)) then
+    if Part <> '' then
     begin
-      if NewPath <> '' then
-        NewPath := NewPath + ';';
-      NewPath := NewPath + Part;
+      if SamePathEntry(Part, Entry) then
+      begin
+        Found := True;
+        if AddEntry and (not Kept) then
+        begin
+          if NewPath <> '' then
+            NewPath := NewPath + ';';
+          NewPath := NewPath + Part;
+          Kept := True;
+        end;
+      end
+      else
+      begin
+        if NewPath <> '' then
+          NewPath := NewPath + ';';
+        NewPath := NewPath + Part;
+      end;
     end;
+  end;
+  if AddEntry and (not Found) then
+  begin
+    if NewPath <> '' then
+      NewPath := NewPath + ';';
+    NewPath := NewPath + Entry;
   end;
   if NewPath = '' then
     RegDeleteValue(HKCU, 'Environment', 'Path')
@@ -185,8 +185,14 @@ begin
     RegWriteExpandStringValue(HKCU, 'Environment', 'Path', NewPath);
 end;
 
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then
+    UpdatePath(ExpandConstant('{app}'), True);
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usUninstall then
-    RemoveFromPath(ExpandConstant('{app}'));
+    UpdatePath(ExpandConstant('{app}'), False);
 end;
