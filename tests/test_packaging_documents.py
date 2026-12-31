@@ -24,6 +24,7 @@ from pathlib import Path
 DOCUMENTS = (
     Path(__file__).resolve().parents[1] / "src" / "flux" / "services" / "documents.py"
 )
+SPEC = Path(__file__).resolve().parents[1] / "flux.spec"
 
 
 def test_the_renderer_is_imported_statically_so_pyinstaller_collects_it() -> None:
@@ -184,4 +185,50 @@ def test_the_docx_reader_is_imported_inside_a_function_only() -> None:
     )
     assert 'find_spec("mammoth")' in source, (
         "the DOCX reader's gate must probe mammoth without importing it"
+    )
+
+
+def test_the_highlighter_is_imported_inside_functions_only() -> None:
+    """Pygments must stay off the startup path and be visible to analysis.
+
+    The gate answers with `find_spec` like the other document libraries, so the
+    literal imports live inside `_highlight_code` / `_token_css`; a module-level
+    import would put Pygments on every launch even when no code is highlighted.
+    """
+    source = DOCUMENTS.read_text(encoding="utf-8")
+
+    assert _import_lines_outside_functions(source, "pygments") == [], (
+        "documents.py imports pygments outside a function; the gate must answer "
+        "with find_spec so the highlighter stays off the startup path"
+    )
+    for statement in (
+        r"^\s+from pygments import highlight$",
+        r"^\s+from pygments\.formatters import HtmlFormatter$",
+        r"^\s+from pygments\.lexers import get_lexer_by_name$",
+    ):
+        assert re.search(statement, source, re.MULTILINE), (
+            f"documents.py must import pygments with a literal statement ({statement})"
+        )
+    # The imports live in `_pygments_highlight`, called inside the try/except of
+    # `_highlight_code`, so a broken install still falls back to plain code.
+    assert "def _pygments_highlight(" in source
+    assert 'find_spec("pygments")' in source, (
+        "the highlighter's gate must probe pygments without importing it"
+    )
+
+
+def test_spec_collects_pygments_submodules() -> None:
+    """Pygments loads lexers, styles and formatters by name at runtime.
+
+    Static analysis cannot see which modules a fence asks for, so the frozen
+    build would silently lose highlighting without the collection the survey
+    called for.
+    """
+    source = SPEC.read_text(encoding="utf-8")
+
+    assert 'collect_submodules("pygments")' in source, (
+        "flux.spec must collect pygments submodules for the frozen build"
+    )
+    assert 'collect_submodules("webview")' in source, (
+        "flux.spec lost the webview collection while adding pygments"
     )

@@ -915,6 +915,59 @@ now the survey half only. Everything else in this entry stands._
   `tests/test_site.py` pins the trigger and the success-only guard; the site
   was rebuilt for v0.7.2 with `workflow_dispatch` while the fix landed.
 
+## 2026-12-31 — Code blocks that look the part: Pygments and Mermaid through the hidden WebView2
+
+- **Decision:** highlight fenced code with Pygments in `block_code`, gated on
+  `find_spec("pygments")` and falling back to plain code for a missing library,
+  an unknown language (Mermaid included) or any highlighting failure; generate
+  Pygments' `default` (light) and `monokai` (dark) token CSS per export, scoped to
+  `.code-block`, with the dark rules under `prefers-color-scheme: dark` and the
+  light rules repeated last under `@media print` alongside resets for the dark
+  backgrounds; label a block with a `data-lang` chip from the fenced language
+  token, sanitised to identifier characters. Render `mermaid` fences to inline
+  SVG in a hidden WebView2 window that loads a temporary `file://` page with the
+  vendored Mermaid 13.0.0 bundle (`src/flux/assets/mermaid.min.js`, 2,661,855
+  bytes, MIT), renders every fence in both themes with `securityLevel: 'strict'`,
+  and returns the SVGs to `render_html`, which sanitises them (no script,
+  foreignObject, `on*` handlers or external URLs; ids namespaced
+  `flux-mermaid-<n>-{light,dark}…`) and inlines a light/dark pair swapped by
+  `prefers-color-scheme` and forced light in print. `render_html` takes an
+  injected `mermaid_renderer`; `MarkdownConverter` supplies `render_diagrams`
+  when `mermaid_available()`, and any failure - parse error, missing WebView2,
+  window timeout, rejected markup - falls back to the source code block for that
+  diagram. `render_text` is untouched, so TXT keeps the Mermaid source.
+- **Alternatives:** embedding mermaid.js in exported HTML (+2.66 MB per file,
+  breaks the no-scripts-in-output guarantee, makes labels an XSS surface and
+  races PDF printing) - rejected; a CDN - rejected by offline-first; inline
+  styles (`noclasses=True`) or a hand-written highlighter instead of Pygments
+  token CSS - rejected (no per-theme switch without duplicating the HTML);
+  `NavigateToString` for the Mermaid page - impossible (WebView2 refuses
+  documents over 2 MB and the bundle is 2.66 MB); failing the whole document
+  when one diagram fails.
+- **Why:** a fenced block was the one part of a converted document that looked
+  unfinished, and Mermaid is the diagram language readers actually use in
+  Markdown. The spike proved the mechanism: a temporary `file://` page loads the
+  full bundle where `html=` fails with "Value does not fall within the expected
+  range"; `mermaid.render` with strict security returned clean SVG for flowchart,
+  sequence, pie, gantt, class, state, ER, mindmap and timeline in both themes
+  (re-initialising `theme: 'dark'` works in one page), with no script tags,
+  inline `<style>`, external URLs or inner ids in v13 - the sanitizer and id
+  namespacing stay as the guard for anything a future bundle or input changes.
+  A hidden window is the same second-window pattern `pdf_print` already uses, so
+  neither export loads a script and the PDF print still sees one HTML document.
+- **Consequence:** exported HTML/PDF are script-free, code is coloured in both
+  themes with light print, and diagrams are inline SVG with no network access;
+  Mermaid rendering needs the live GUI like printing, so it is injected for
+  tests and falls back to source everywhere headless. Pygments adds 4.97 MB raw /
+  1.36 MB zlib and collects its submodules in `flux.spec`; the bundle adds 2.66
+  MB raw / 937 KB zlib; a local `pyinstaller flux.spec` build puts the Pygments
+  lexers/formatters/styles and `mermaid.min.js` in the frozen bundle, and the
+  52.15 MB v0.7.2 installer plus roughly 2.3 MB compressed stays well under the
+  100 MB cap. `tests/test_documents_fidelity.py`, `tests/test_documents_converter.py`,
+  `tests/test_mermaid.py` and `tests/test_packaging_documents.py` pin the
+  highlighting, theme cascade, chip, sanitizer, ids, fallback, injection and
+  pinned bundle.
+
 
 
 

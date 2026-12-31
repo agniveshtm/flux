@@ -108,6 +108,7 @@ dependencies = [
     { name = "mistune" },
     { name = "pillow" },
     { name = "pillow-heif" },
+    { name = "pygments" },
     { name = "pypdfium2" },
     { name = "pywebview" },
 ]
@@ -125,6 +126,7 @@ requires-dist = [
     { name = "mistune", specifier = ">=3.4.0" },
     { name = "pillow", specifier = ">=13.0.0" },
     { name = "pillow-heif", specifier = ">=1.9.0" },
+    { name = "pygments", specifier = ">=2.21.0" },
     { name = "pypdfium2", specifier = ">=5.16.0" },
     { name = "pywebview", specifier = ">=6.2.1" },
 ]

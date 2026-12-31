@@ -13,6 +13,7 @@ handling) and verified by hand on a desktop.
 
 from __future__ import annotations
 
+import re
 import threading
 from pathlib import Path
 
@@ -50,9 +51,16 @@ def test_blocks_and_inline_elements_are_etched() -> None:
     assert "<blockquote>" in html
     assert "<hr" in html
     assert "first bullet" in html and "second step" in html
-    # Fenced code keeps its language class and its indentation.
+    # Fenced code keeps its language class, its label chip and its indentation;
+    # the tokens are coloured by Pygments, so the code is read back out of the
+    # spans to prove nothing was dropped or reflowed.
     assert 'class="language-python"' in html
-    assert "    return 1" in html
+    assert 'data-lang="python"' in html
+    assert '<span class="k">def</span>' in html
+    block = html[
+        html.index('<pre><code class="language-python">') : html.index("</code></pre>")
+    ]
+    assert "def f():\n    return 1\n" in re.sub(r"<[^>]+>", "", block)
     # Footnote reference and the note itself.
     assert "footnote-ref" in html
     assert "the footnote text" in html
@@ -223,6 +231,182 @@ def test_the_base_tag_anchors_relative_images_to_the_source_directory() -> None:
 
     # Without a base directory there is no base tag at all.
     assert "<base" not in render_html("x", "t")
+
+
+# --- syntax highlighting (issue #68) ------------------------------------------
+
+
+def test_highlighted_code_ships_light_dark_and_print_token_css() -> None:
+    """Pygments' token rules are shipped for both themes, print forced light.
+
+    The cascade is order-dependent on purpose: the light rules come first, the
+    dark media block overrides the same specificity later, and the print block
+    repeats the light rules last so a dark OS theme still prints light ink.
+    """
+    html = render_html("```python\ndef f():\n    return 1\n```\n", "t")
+    style = html[html.index("<style>") : html.index("</style>")]
+
+    light_rule = ".code-block .k { color: #008000"
+    dark_rule = ".code-block .k { color: #66D9EF"
+    light_at = style.index(light_rule)
+    dark_at = style.index("@media (prefers-color-scheme: dark)")
+    print_at = style.index("@media print")
+    assert light_at < dark_at < print_at
+    assert dark_rule in style[dark_at:print_at], "dark token CSS is missing"
+    assert light_rule in style[print_at:], "print does not force the light tokens"
+    # Print also resets the dark block backgrounds and rules, not just tokens.
+    assert "code, pre, th { background: #f4f4f6; }" in style[print_at:]
+    assert "blockquote { border-left-color: #d6d6dd; color: #55555e; }" in style[print_at:]
+    # Pygments' generic lineno and bare pre rules are not shipped.
+    assert "td.linenos" not in style
+    assert "\n  pre { line-height" not in style
+
+
+def test_unknown_language_falls_back_to_plain_code_with_a_chip() -> None:
+    html = _body(render_html("```mermaid\nflowchart LR\n    A --> B\n```\n", "t"))
+
+    assert 'data-lang="mermaid"' in html
+    assert 'class="language-mermaid"' in html
+    # No lexer for Mermaid, so the source is escaped text, not token spans.
+    assert "<span" not in html
+    assert "flowchart LR\n    A --&gt; B" in html
+
+
+def test_highlighting_falls_back_to_plain_code_without_pygments(
+    monkeypatch,
+) -> None:
+    from flux.services import documents
+
+    real = documents.find_spec
+
+    def without_pygments(name: str, *args: object, **kwargs: object) -> object:
+        return None if name == "pygments" else real(name, *args, **kwargs)
+
+    monkeypatch.setattr(documents, "find_spec", without_pygments)
+    html = render_html("```python\ndef f():\n    return 1\n```\n", "t")
+
+    assert 'data-lang="python"' in html
+    assert '<span class="k">' not in html
+    assert "def f():\n    return 1\n" in html
+    # No token CSS is shipped when there is nothing to colour.
+    assert ".code-block .k" not in html
+
+
+def test_a_fenced_info_string_cannot_become_markup() -> None:
+    html = render_html('```x"><script>alert(1)</script>\nx = 1\n```\n', "t")
+
+    assert "<script" not in html
+    assert 'onmouseover' not in html
+    # The language token is reduced to identifier characters before it reaches
+    # the class, the data-lang chip and the attribute values.
+    assert 'data-lang="xscriptalert1script"' in html
+    assert 'class="language-xscriptalert1script"' in html
+
+
+# --- Mermaid diagrams (issue #68) ---------------------------------------------
+
+_MERMAID_SOURCE = "```mermaid\nflowchart LR\n    A --> B\n```\n"
+
+
+def _svg(label: str) -> str:
+    return (
+        '<svg xmlns="http://www.w3.org/2000/svg" id="generated">'
+        f'<g id="node">{label}</g></svg>'
+    )
+
+
+def test_mermaid_blocks_become_inline_svg_pairs_with_deterministic_ids() -> None:
+    calls: list[list[str]] = []
+
+    def renderer(codes: list[str]):
+        calls.append(list(codes))
+        return [(_svg("light"), _svg("dark"))]
+
+    html = _body(render_html(_MERMAID_SOURCE, "t", mermaid_renderer=renderer))
+
+    assert calls == [["flowchart LR\n    A --> B\n"]]
+    assert '<figure class="mermaid-diagram">' in html
+    assert 'class="mermaid-light"' in html and 'class="mermaid-dark"' in html
+    assert 'id="flux-mermaid-1-light"' in html
+    assert 'id="flux-mermaid-1-dark"' in html
+    assert 'id="flux-mermaid-1-light-node"' in html
+    assert 'id="flux-mermaid-1-dark-node"' in html
+    assert "<script" not in html
+    assert 'data-lang="mermaid"' not in html
+
+
+def test_multiple_mermaid_blocks_get_unique_ids_and_keep_order() -> None:
+    source = _MERMAID_SOURCE + "\n```mermaid\npie\n    \"A\" : 1\n```\n"
+
+    def renderer(codes: list[str]):
+        assert len(codes) == 2
+        return [(_svg("first"), _svg("first")), (_svg("second"), _svg("second"))]
+
+    html = _body(render_html(source, "t", mermaid_renderer=renderer))
+
+    assert html.count("<figure") == 2
+    assert html.index('id="flux-mermaid-1-light"') < html.index(
+        'id="flux-mermaid-2-light"'
+    )
+
+
+def test_mermaid_falls_back_to_source_on_every_renderer_failure() -> None:
+    def raises(codes: list[str]):
+        raise RuntimeError("WebView2 did not initialise")
+
+    def short(codes: list[str]):
+        return []
+
+    def malformed(codes: list[str]):
+        return [("not svg", "not svg")]
+
+    def half_hostile(codes: list[str]):
+        return [
+            (
+                '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
+                "not svg",
+            )
+        ]
+
+    for renderer in (raises, short, malformed, half_hostile):
+        html = _body(render_html(_MERMAID_SOURCE, "t", mermaid_renderer=renderer))
+        assert "mermaid-diagram" not in html
+        assert 'data-lang="mermaid"' in html
+        assert "flowchart LR" in html
+        assert "<script" not in html
+
+
+def test_mermaid_sanitizer_drops_script_from_an_otherwise_valid_pair() -> None:
+    def renderer(codes: list[str]):
+        return [
+            (
+                '<svg xmlns="http://www.w3.org/2000/svg" id="x" onload="alert(1)">'
+                "<script>alert(2)</script><text>safe</text></svg>",
+                '<svg xmlns="http://www.w3.org/2000/svg" id="y"><text>safe</text></svg>',
+            )
+        ]
+
+    html = _body(render_html(_MERMAID_SOURCE, "t", mermaid_renderer=renderer))
+
+    assert '<figure class="mermaid-diagram">' in html
+    assert "alert" not in html and "onload" not in html
+    assert "safe" in html
+
+
+def test_the_mermaid_theme_swap_and_print_rules_are_in_the_stylesheet() -> None:
+    html = render_html("x", "t")
+    style = html[html.index("<style>") : html.index("</style>")]
+
+    dark_at = style.index("@media (prefers-color-scheme: dark)")
+    print_at = style.index("@media print")
+    dark = style[dark_at:print_at]
+    printed = style[print_at:]
+    # Dark swaps the two diagrams; print forces the light one back.
+    assert ".mermaid-light { display: none; }" in dark
+    assert ".mermaid-dark { display: block; }" in dark
+    assert ".mermaid-light { display: block; }" in printed
+    assert ".mermaid-dark { display: none; }" in printed
+    assert ".mermaid-diagram" in printed
 
 
 def _corpus(name: str) -> str:

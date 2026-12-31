@@ -18,7 +18,7 @@ https://github.com/user-attachments/assets/f1d97c9c-2196-4789-9b38-408d0b334726
 - 🖼️ **ICO at every size** — one `.ico` with 16/32/48/256px frames at once, square-padded with real transparency.
 - 🎞️ **Animation survives** — an animated source keeps every frame, its per-frame duration and its disposal methods when written to GIF.
 - 🎬 **Video and audio** — transcode clips to MP4, WebM, MKV, MOV or AVI, pull a still frame or an animated GIF, and extract MP3, WAV, AIFF or Opus; capability-gated on the bundled ffmpeg sidecar.
-- 📄 **Documents** — Markdown renders to a standalone HTML page, plain text or a printed PDF; PDF, HTML and DOCX read back to Markdown (PDF to plain text as well); a multi-page PDF becomes one image per page, listed on its row.
+- 📄 **Documents** — Markdown renders to a standalone HTML page, plain text or a printed PDF; code blocks are syntax-highlighted in both themes (print stays light) and `mermaid` fences render as inline SVG diagrams through the hidden WebView2 window (source kept in TXT, and when rendering is unavailable); PDF, HTML and DOCX read back to Markdown (PDF to plain text as well); a multi-page PDF becomes one image per page, listed on its row.
 - 🌈 **Colour profiles kept** — AVIF output carries the source's ICC/XMP instead of being silently reinterpreted as sRGB.
 - 👁️ **Previews** — every row shows a thumbnail; click it for a fullscreen preview modal with an alpha checkerboard backdrop.
 - 📊 **Live progress** — per-row progress bars stream from Python as `flux-progress` events, so conversions never freeze the UI.
@@ -142,7 +142,7 @@ flux/
 | Backend        | Python 3.12                                                                 |
 | Image engine   | [Pillow](https://python-pillow.org/) (+ pillow-heif for HEIC)               |
 | Video/audio engine | ffmpeg sidecar (`vendor/ffmpeg.exe`), GPLv3, invoked as a child process and capability-gated |
-| Document engines | mistune (Markdown), pypdfium2 (PDF), markdownify + BeautifulSoup (HTML), mammoth (DOCX) and WebView2's own printer for md → PDF |
+| Document engines | mistune (Markdown), Pygments (syntax highlighting), a vendored Mermaid 13.0.0 bundle rendered through the hidden WebView2 window, pypdfium2 (PDF), markdownify + BeautifulSoup (HTML), mammoth (DOCX) and WebView2's own printer for md → PDF |
 | Frontend       | [Vue 3](https://vuejs.org/) global build, vendored — no bundler, no build step |
 | Styling        | [Tailwind CSS](https://tailwindcss.com/) v3, compiled via the standalone CLI (`app.css` committed) |
 | Theming        | CSS variables + `dark` class, OS detection, `localStorage` persistence       |
@@ -227,14 +227,15 @@ CI jobs because they need a browser, which the CI runner does not install.
 platform win32 -- Python 3.12.13, pytest-9.2.0, pluggy-1.6.0
 rootdir: D:\Projects\flux
 configfile: pyproject.toml
-collected 482 items
+collected 513 items
 
 tests\test_audio_converter.py .................                          [  3%]
-tests\test_documents_converter.py ...................................... [ 11%]
+tests\test_documents_converter.py ...................................... [ 10%]
+.................                                                        [ 14%]
 ...
 tests\test_window_jobs.py .                                              [100%]
 
-======================= 482 passed in 127.88s (0:02:07) =======================
+======================= 513 passed in 138.46s (0:02:18) =======================
 ```
 
 `node scripts/check-frontend.js` (abridged):

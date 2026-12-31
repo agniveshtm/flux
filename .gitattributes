@@ -9,6 +9,11 @@
 *.otf binary
 *.woff binary
 *.woff2 binary
+# The vendored Mermaid bundle is JavaScript (text), but its bytes are pinned by
+# size and SHA-256 in tests/test_mermaid.py: with core.autocrlf=true a fresh
+# Windows checkout rewrites its 523 LF line endings to CRLF, changing the digest
+# and failing the Windows test job.
+*.min.js binary
 *.png binary
 *.jpg binary
 *.jpeg binary

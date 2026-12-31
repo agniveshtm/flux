@@ -407,13 +407,15 @@ two: it declares its outputs, the registry picks the writer, and
 document-aware.
 
 Phase 3.0 shipped the Markdown half, 3.1 added PDF input, 3.2 added Markdown →
-PDF and PDF → Markdown, and 3.3 added HTML input and per-page output:
+PDF and PDF → Markdown, 3.3 added HTML input and per-page output, and 3.4 added
+syntax highlighting and Mermaid diagrams:
 
 ```
-.md/.markdown ── mistune ──► HTML (escaped, CSS inlined)        ── shipped
-                        └──► AST walk ──► TXT                    ── shipped
+.md/.markdown ── mistune ──► HTML (escaped, CSS inlined, Pygments tokens,
+                              Mermaid inline SVG from the hidden WebView2 window) ── shipped
+                        └──► AST walk ──► TXT (Mermaid source kept)              ── shipped
                         └──► HTML ──► WebView2 PrintToPdfAsync ──► PDF
-                                      (hidden 2nd window)        ── shipped, desktop-only
+                                      (hidden 2nd window, print forced light)    ── shipped, desktop-only
 
 .pdf ── pypdfium2 textpage ──► TXT                              ── shipped
      ── pypdfium2 page.render(scale=2) ──► PIL ──► image pipeline ── shipped (one file per page, 3.3)
@@ -474,11 +476,12 @@ Rules this pipeline has to keep:
   the font's name and weight, code from a monospace family, lists from their
   markers, paragraphs from the gap between lines — and stops there: `h4`–`h6`,
   tables, links and images are documented as not recovered rather than guessed.
-- **Printing is the one path CI cannot run.** WebView2 needs a live GUI, so the
-  printer is injected (`MarkdownConverter(printer=...)`) and the real print is
-  verified by hand on a desktop. What the suite pins is everything around it:
-  the HTML handed over, the print stylesheet's rules, failure handling, and the
-  capability gate.
+- **Printing and Mermaid rendering are the paths CI cannot run.** WebView2 needs
+  a live GUI, so the printer and the Mermaid renderer are injected
+  (`MarkdownConverter(printer=..., mermaid_renderer=...)`) and the real runs are
+  verified by hand on a desktop. What the suite pins is everything around them:
+  the HTML handed over, the print stylesheet's rules, the Mermaid page and
+  sanitizer, failure handling, and the capability gates.
 - **`md` is written by one converter and offered to none.** `ToMarkdownConverter`
   writes Markdown from a PDF, HTML or DOCX; a `.md` row never lists it back (a
   file is never a target of itself), and `MarkdownConverter` writes `pdf` as
@@ -503,6 +506,33 @@ Rules this pipeline has to keep:
   and `markdownify` for DOCX — so a build missing one keeps the rows the others
   serve, and a build with none registers nothing and is the app it was before
   the phase.
+- **Highlighting is an enhancement, not a format gate (3.4).** `block_code` asks
+  `highlight_available()` (`find_spec("pygments")`, literal in-function imports
+  in `_pygments_highlight`) and falls back to the escaped plain code when
+  Pygments is missing, the language has no lexer (Mermaid included), or
+  highlighting raises; `flux.spec` collects `pygments` submodules because lexers
+  and styles load by name at runtime. The token CSS is generated per export from
+  Pygments' `default` (light) and `monokai` (dark) styles, scoped to
+  `.code-block`, with the dark rules inside `prefers-color-scheme: dark` and the
+  light rules repeated last inside `@media print` along with resets for the dark
+  backgrounds - order is what keeps a dark OS from printing light text on a dark
+  block. The language token in a fence info string is reduced to identifier
+  characters before it enters `class="language-…"` or the `data-lang` chip.
+- **Mermaid renders in the hidden WebView2 window, never into exported script.**
+  `mermaid.py` loads the vendored `src/flux/assets/mermaid.min.js` (Mermaid
+  13.0.0, MIT, pinned by SHA-256) into a temporary `file://` page in a hidden
+  window, renders each fence in `default` and `dark` themes with
+  `securityLevel: "strict"`, polls `window.__fluxMermaid`, destroys the window
+  and removes the temporary folder. `NavigateToString` refuses documents over
+  2 MB and the bundle is 2.66 MB, which is why the page is a file URL.
+  `render_html` injects the renderer (`MarkdownConverter(mermaid_renderer=…)`
+  in tests; `render_diagrams` when `mermaid_available()`), sanitises each SVG
+  (no script/foreignObject/event handlers/external URLs; nested ids namespaced
+  `flux-mermaid-<n>-{light,dark}…` so multiple diagrams cannot collide) and
+  wraps it in light/dark divs swapped by `prefers-color-scheme` and forced
+  light in print. A failure - parse error, no renderer, no WebView2, window
+  timeout, rejected markup - falls back to the plain Mermaid code block for that
+  diagram; `render_text` never touches diagrams, so TXT keeps the source.
 
 ### Runtime dependencies
 
@@ -517,6 +547,8 @@ The app's runtime dependencies are deliberately minimal (Architecture decision 3
 | `pypdfium2` | PDF text extraction, page rasterisation | 8.14 MB of payload (7.5 MB of it `pdfium.dll`, collected by `hook-pypdfium2_raw`). BSD-3 over Apache-2.0 PDFium. Imported lazily in `documents.py` and `image_converter.py`, gated with `find_spec`. |
 | `markdownify` | HTML input → Markdown | Phase 3.3. 0.09 MB MIT plus BeautifulSoup (0.39 MB) and soupsieve (0.22 MB); pure Python, no spec collection needed. Imported lazily in `documents.py`, gated with `find_spec`. |
 | `mammoth` | DOCX input → HTML for the Markdown reader | Phase 3.3. 0.15 MB BSD-2 plus cobble (0.01 MB); pure Python, no hook needed. Imported lazily in `documents.py`, gated with `find_spec` together with markdownify. |
+| `pygments` | Syntax highlighting in Markdown → HTML and → PDF | Phase 3.4. Measured 4.97 MB raw / 1.36 MB zlib; `flux.spec` collects its submodules (lexers/styles load by name at runtime). Imported lazily in `documents.py`, gated with `find_spec`; missing Pygments keeps the plain code block. BSD-2. |
+| `mermaid.min.js` (vendored asset) | Mermaid fence → inline SVG for HTML/PDF | Phase 3.4. Mermaid 13.0.0, 2,661,855 bytes raw / 937 KB zlib, MIT (`src/flux/assets/LICENSE-mermaid.txt`); no Python package, loaded only into the hidden WebView2 page. |
 
 **In-process third-party code is a licence boundary, not just a size one.**
 `ffmpeg` is GPLv3 and stays a *subprocess* (argv and pipes), so the GPL reaches
@@ -584,11 +616,12 @@ flux/
 │   │   ├── image_converter.py  # PillowImageConverter (+ video→stills/GIF)
 │   │   ├── video_converter.py  # FFmpegVideoConverter (MP4/WebM/MKV/MOV/AVI)
 │   │   ├── audio_converter.py  # FFmpegAudioConverter (MP3/WAV/AIFF/Opus from clips)
-│   │   ├── documents.py        # GFM rendering, PDF text, PDF -> Markdown inference
+│   │   ├── documents.py        # GFM rendering, Pygments highlighting, PDF text, PDF -> Markdown inference
 │   │   ├── documents_converter.py  # MarkdownConverter (md -> html/pdf), PlainTextConverter (md/pdf -> txt), ToMarkdownConverter (pdf/html/docx -> md)
 │   │   ├── pdf_print.py        # HTML -> PDF through WebView2's PrintToPdfAsync
+│   │   ├── mermaid.py          # Mermaid fences -> sanitised inline SVG via a hidden WebView2 window
 │   │   └── updater.py         # GitHub release check + installer download
-│   ├── assets/                 # favicons, logos
+│   ├── assets/                 # favicons, logos, vendored mermaid.min.js + its licence
 │       └── frontend/               # Vue 3 + Tailwind (vendored)
 │           ├── index.html
 │           ├── src/
@@ -728,11 +761,14 @@ network access.
 - **Python deps**: Resolved via `uv` + `uv.lock`; PyInstaller bundles entire `.venv` site-packages
 - **Assets**: All icons, logos, fonts embedded in PyInstaller bundle
 - **ffmpeg (Phase 2)**: Static binary bundled alongside executable; no system dependency
-- **Documents (Phase 3)**: Parsed and rendered locally — `pypdfium2` and
-  `mistune` are bundled wheels, and markdown → PDF uses the WebView2 engine that
-  is already installed with the shell. A dropped document is never uploaded, and
-  no converted document is loaded into the app's own webview (raw HTML is
-  escaped at render time)
+- **Documents (Phase 3)**: Parsed and rendered locally — `pypdfium2`,
+  `mistune`, `pygments` and the HTML/DOCX readers are bundled wheels, and
+  markdown → PDF and Mermaid diagram rendering use the WebView2 engine that is
+  already installed with the shell. The Mermaid 13.0.0 bundle is vendored in
+  `src/flux/assets/mermaid.min.js` (no CDN) and rendered only inside the hidden
+  window; a dropped document is never uploaded, and no converted document is
+  loaded into the app's own webview (raw HTML is escaped at render time, and
+  Mermaid output is sanitised to script-free SVG before inlining)
 
 ## Frontend Design Plan
 

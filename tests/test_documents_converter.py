@@ -229,6 +229,133 @@ def test_the_unabbreviated_extension_is_an_input_too(tmp_path: Path) -> None:
     assert Path(result.output_paths[0]).name == "notes.txt"
 
 
+# --- Mermaid diagrams (issue #68) ---------------------------------------------
+
+MERMAID_DOCUMENT = """# Diagram
+
+```mermaid
+flowchart LR
+    A[Start] --> B[Done]
+```
+
+```python
+print("hi")
+```
+"""
+
+
+def _fake_mermaid(codes: list[str]):
+    return [
+        (
+            '<svg xmlns="http://www.w3.org/2000/svg" id="generated">'
+            '<g id="node">light</g></svg>',
+            '<svg xmlns="http://www.w3.org/2000/svg" id="generated">'
+            '<g id="node">dark</g></svg>',
+        )
+        for _ in codes
+    ]
+
+
+def test_a_mermaid_fence_becomes_inline_svg_in_the_html_output(
+    tmp_path: Path,
+) -> None:
+    source = _write(tmp_path, "diagram.md", MERMAID_DOCUMENT)
+    result = _convert(
+        tmp_path,
+        source,
+        "html",
+        converter=MarkdownConverter(mermaid_renderer=_fake_mermaid),
+    )
+
+    assert result.errors == []
+    html = Path(result.output_paths[0]).read_text(encoding="utf-8")
+    body = html[html.index("<main>") : html.index("</main>")]
+    assert '<figure class="mermaid-diagram">' in body
+    assert 'id="flux-mermaid-1-light"' in body
+    assert 'id="flux-mermaid-1-dark"' in body
+    assert 'id="flux-mermaid-1-light-node"' in body
+    assert 'data-lang="mermaid"' not in body
+    assert "<script" not in body
+    # The Python block beside the diagram is still highlighted.
+    assert '<span class="nb">print</span>' in body
+
+
+def test_mermaid_diagrams_are_in_the_html_handed_to_the_printer(
+    tmp_path: Path,
+) -> None:
+    captured: dict[str, str] = {}
+
+    def fake_printer(html: str, output_path: Path) -> None:
+        captured["html"] = html
+        output_path.write_bytes(b"%PDF-1.4 fake\n")
+
+    source = _write(tmp_path, "diagram.md", MERMAID_DOCUMENT)
+    result = _convert(
+        tmp_path,
+        source,
+        "pdf",
+        converter=MarkdownConverter(
+            printer=fake_printer, mermaid_renderer=_fake_mermaid
+        ),
+    )
+
+    assert result.errors == []
+    assert '<figure class="mermaid-diagram">' in captured["html"]
+    assert ".mermaid-light { display: block; }" in captured["html"]
+
+
+def test_a_mermaid_fence_keeps_its_source_in_the_text_output(tmp_path: Path) -> None:
+    source = _write(tmp_path, "diagram.md", MERMAID_DOCUMENT)
+    result = _convert(tmp_path, source, "txt")
+
+    assert result.errors == []
+    text = Path(result.output_paths[0]).read_text(encoding="utf-8")
+    assert "flowchart LR" in text
+    assert "A[Start] --> B[Done]" in text
+    assert "mermaid-diagram" not in text and "<svg" not in text
+
+
+def test_a_mermaid_fence_stays_source_when_no_renderer_is_available(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "flux.services.documents_converter.mermaid_available", lambda: False
+    )
+    source = _write(tmp_path, "diagram.md", MERMAID_DOCUMENT)
+    result = _convert(tmp_path, source, "html")
+
+    assert result.errors == []
+    html = Path(result.output_paths[0]).read_text(encoding="utf-8")
+    assert 'data-lang="mermaid"' in html
+    assert "flowchart LR" in html
+    assert '<figure class="mermaid-diagram"' not in html
+    assert 'id="flux-mermaid-1-light"' not in html
+
+
+def test_the_converter_uses_the_real_mermaid_renderer_when_available(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[list[str]] = []
+
+    def fake_render(codes: list[str]):
+        calls.append(list(codes))
+        return _fake_mermaid(codes)
+
+    monkeypatch.setattr(
+        "flux.services.documents_converter.mermaid_available", lambda: True
+    )
+    monkeypatch.setattr(
+        "flux.services.documents_converter.render_diagrams", fake_render
+    )
+    source = _write(tmp_path, "diagram.md", MERMAID_DOCUMENT)
+    result = _convert(tmp_path, source, "html")
+
+    assert result.errors == []
+    assert calls == [["flowchart LR\n    A[Start] --> B[Done]\n"]]
+    html = Path(result.output_paths[0]).read_text(encoding="utf-8")
+    assert '<figure class="mermaid-diagram">' in html
+
+
 # --- PDF ----------------------------------------------------------------------
 
 
