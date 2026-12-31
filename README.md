@@ -96,42 +96,22 @@ flux/
 
 ## Flow
 
-```
-   Drop files / Select files
-             │
-             ▼
-┌────────────────────────────┐
-│  Rows appear               │  name · size · thumbnail · target format
-│  (Python pushes real paths │
-│   back as dropped paths)   │
-└────────────────────────────┘
-             │  Convert all
-             ▼
-┌────────────────────────────┐        ┌────────────────────────────────┐
-│  Bridge: convert(files,    │───────▶│  PillowImageConverter          │
-│  format, { outputDir })    │        │  open → transform → save       │
-│  → returns jobId at once   │        └────────────────────────────────┘
-└────────────────────────────┘                        │ progress_cb(i, n)
-             ▲                                        ▼
-             │  flux-progress events        ┌────────────────────────────────┐
-             │  { jobId, status, progress } │  FluxAPI._emit_progress        │
-             │                              │  (worker thread → evaluate_js) │
-             └──────────────────────────────┴────────────────────────────────┘
+```mermaid
+flowchart TD
+    A["Drop files / Select files"] --> B["Rows appear<br/>name · size · thumbnail · target format<br/>(Python pushes real paths back as dropped paths)"]
+    B -->|"Convert all"| C["Bridge: convert(files, format, { outputDir })<br/>→ returns jobId at once"]
+    C --> D["PillowImageConverter<br/>open → transform → save"]
+    D -->|"progress_cb(i, n)"| E["FluxAPI._emit_progress<br/>(worker thread → evaluate_js)"]
+    E -->|"flux-progress events<br/>{ jobId, status, progress }"| C
 ```
 
 ## Update flow
 
-```
-  Bell badge          checkForUpdate        GitHub /releases/latest
-  (newer release) ◀── (once per launch) ◀── (draft/prerelease excluded)
-        │
-        ▼  Download update
-  flux-setup-<ver>.exe streamed to the temp dir and kept only if its SHA-256
-  matches the digest the release publishes next to it
-  (flux-update-progress events: %, bytes, speed)
-        │
-        ▼  Restart & update
-  setup runs /SILENT → Flux closes → files replaced → Flux relaunches
+```mermaid
+flowchart TD
+    G["GitHub /releases/latest<br/>(draft/prerelease excluded)"] -->|"checkForUpdate<br/>(once per launch)"| B["Bell badge<br/>(newer release)"]
+    B -->|"Download update"| D["flux-setup-&lt;ver&gt;.exe streamed to the temp dir<br/>kept only if its SHA-256 matches the digest<br/>the release publishes next to it<br/>(flux-update-progress events: %, bytes, speed)"]
+    D -->|"Restart &amp; update"| R["setup runs /SILENT → Flux closes<br/>files replaced → Flux relaunches"]
 ```
 
 ## Tech Stack
